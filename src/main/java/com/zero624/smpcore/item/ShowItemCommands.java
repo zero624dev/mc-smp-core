@@ -1,11 +1,11 @@
 package com.zero624.smpcore.item;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import com.zero624.smpcore.util.SoundHelper;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.server.level.ServerPlayer;
@@ -31,10 +31,10 @@ public final class ShowItemCommands {
         var showNode = dispatcher.register(
                 Commands.literal("show")
                         .executes(ctx -> executeShow(ctx.getSource().getPlayerOrException(), null))
-                        .then(Commands.argument("message", StringArgumentType.greedyString())
+                        .then(Commands.argument("message", StringArgument.greedyString())
                                 .executes(ctx -> executeShow(
                                         ctx.getSource().getPlayerOrException(),
-                                        StringArgumentType.getString(ctx, "message"))))
+                                        StringArgument.getString(ctx, "message"))))
         );
 
         dispatcher.register(

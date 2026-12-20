@@ -59,7 +59,7 @@ public class SmpConfig {
 
     // Stock Market settings
     public int stockCycleMinutes = 5;
-    public double stockSellFeeRate = 0.04;
+    public double stockSellFeeRate = 0.01;
     public long stockMaxSharesPerSymbol = 100_000L;
 
     public String formatMoney(long amount) {
