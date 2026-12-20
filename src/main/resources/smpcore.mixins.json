@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "package": "com.zero624.smpcore.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [
+    "AnvilMenuMixin",
+    "GrindstoneMenuMixin",
+    "BlockSilkTouchMixin",
+    "ServerPlayerGameModeMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

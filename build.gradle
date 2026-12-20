@@ -1,0 +1,89 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
+    id 'maven-publish'
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+repositories {
+    maven {
+        name = 'Nucleoid'
+        url = 'https://maven.nucleoid.xyz/'
+    }
+    mavenCentral()
+}
+
+loom {
+    serverOnlyMinecraftJar()
+}
+
+dependencies {
+    // Minecraft 26.4 uses Mojang's official names natively
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+    // Server-side Chest GUI (Patbox SGui) - bundled via Jar-in-Jar
+    implementation include("eu.pb4:sgui:${project.sgui_version}")
+
+    // SQLite JDBC driver - bundled via Jar-in-Jar
+    implementation include("org.xerial:sqlite-jdbc:${project.sqlite_jdbc_version}")
+}
+
+processResources {
+    inputs.property "version", project.version
+
+    filesMatching("fabric.mod.json") {
+        expand "version": inputs.properties.version
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    it.options.release = 25
+    it.options.encoding = 'UTF-8'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
+
+    withSourcesJar()
+}
+
+jar {
+    inputs.property "archivesName", project.base.archivesName
+
+    from("LICENSE") {
+        rename { "${it}_${inputs.properties.archivesName}" }
+    }
+}
+
+// Build and copy the mod jar into the parent dev-server/mods/ directory
+tasks.register('deployToServer', Copy) {
+    group = 'fabric'
+    description = 'Builds the mod JAR and deploys it to ../mods/'
+    dependsOn tasks.named('jar')
+
+    def serverModsDir = layout.projectDirectory.dir('../mods').asFile
+    def jarArchive = tasks.named('jar').flatMap { it.archiveFile }
+    def baseName = project.archives_base_name
+
+    from(jarArchive)
+    into(serverModsDir)
+
+    doFirst {
+        if (!serverModsDir.exists()) {
+            serverModsDir.mkdirs()
+        }
+        serverModsDir.listFiles()?.each { f ->
+            if (f.name.startsWith("${baseName}-") && f.name.endsWith('.jar')) {
+                f.delete()
+            }
+        }
+    }
+}
