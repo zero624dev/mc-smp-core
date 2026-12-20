@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class DynamicShopService {
     private final DatabaseManager db;
@@ -37,8 +38,13 @@ public class DynamicShopService {
     private final Map<Item, ShopItemDef> byItem = new LinkedHashMap<>();
     private final Map<String, ShopItemDef> byId = new LinkedHashMap<>();
     private final Map<String, MarketPriceState> marketStates = new ConcurrentHashMap<>();
+    private final AtomicLong marketVersion = new AtomicLong(0);
 
     private long ticksUntilNextCycle;
+
+    public long getMarketVersion() {
+        return marketVersion.get();
+    }
 
     public record SellResult(int itemsSold, long totalEarned) {}
 
@@ -55,45 +61,60 @@ public class DynamicShopService {
     }
 
     private void registerDefaultCatalog() {
-        // 농사 (Farming) — base prices buffed 1.2x
-        add(Items.WHEAT, "밀", ShopCategory.FARMING, 10);
+        // 농사 (Farming — 16종)
+        add(Items.WHEAT, "밀", ShopCategory.FARMING, 18);
         add(Items.CARROT, "당근", ShopCategory.FARMING, 7);
         add(Items.POTATO, "감자", ShopCategory.FARMING, 7);
-        add(Items.BEETROOT, "비트", ShopCategory.FARMING, 11);
-        add(Items.SUGAR_CANE, "사탕수수", ShopCategory.FARMING, 6);
-        add(Items.MELON_SLICE, "수박 조각", ShopCategory.FARMING, 5);
-        add(Items.PUMPKIN, "호박", ShopCategory.FARMING, 17);
-        add(Items.NETHER_WART, "네더 사마귀", ShopCategory.FARMING, 19);
+        add(Items.BEETROOT, "비트", ShopCategory.FARMING, 22);
+        add(Items.SUGAR_CANE, "사탕수수", ShopCategory.FARMING, 4);
+        add(Items.MELON_SLICE, "수박 조각", ShopCategory.FARMING, 3);
+        add(Items.PUMPKIN, "호박", ShopCategory.FARMING, 10);
+        add(Items.NETHER_WART, "네더 사마귀", ShopCategory.FARMING, 13);
         add(Items.COCOA_BEANS, "코코아 콩", ShopCategory.FARMING, 12);
-        add(Items.SWEET_BERRIES, "달콤한 열매", ShopCategory.FARMING, 8);
+        add(Items.SWEET_BERRIES, "달콤한 열매", ShopCategory.FARMING, 5);
+        add(Items.GLOW_BERRIES, "발광 열매", ShopCategory.FARMING, 8);
+        add(Items.CHORUS_FRUIT, "후렴과", ShopCategory.FARMING, 16);
+        add(Items.HONEYCOMB, "벌집 조각", ShopCategory.FARMING, 15);
+        add(Items.BROWN_MUSHROOM, "갈색 버섯", ShopCategory.FARMING, 10);
+        add(Items.RED_MUSHROOM, "빨간 버섯", ShopCategory.FARMING, 10);
+        add(Items.APPLE, "사과", ShopCategory.FARMING, 18);
 
-        // 낚시 (Fishing)
+        // 낚시 / 해양 (Fishing — 바닐라 8종 + Gone Fishing! 22종)
         add(Items.COD, "생대구", ShopCategory.FISHING, 18);
         add(Items.SALMON, "생연어", ShopCategory.FISHING, 28);
         add(Items.TROPICAL_FISH, "열대어", ShopCategory.FISHING, 85);
         add(Items.PUFFERFISH, "복어", ShopCategory.FISHING, 50);
-        add(Items.NAUTILUS_SHELL, "앵무조개 껍데기", ShopCategory.FISHING, 180);
-        add(Items.INK_SAC, "먹물 주머니", ShopCategory.FISHING, 22);
+        add(Items.NAUTILUS_SHELL, "앵무조개 껍데기", ShopCategory.FISHING, 140);
+        add(Items.INK_SAC, "먹물 주머니", ShopCategory.FISHING, 12);
+        add(Items.GLOW_INK_SAC, "발광 먹물 주머니", ShopCategory.FISHING, 22);
+        add(Items.PRISMARINE_SHARD, "프리즈머린 조각", ShopCategory.FISHING, 16);
 
-        // 광물 (Mining)
+        // 광물 (Mining — 11종)
         add(Items.COAL, "석탄", ShopCategory.MINING, 12);
-        add(Items.COPPER_INGOT, "구리 주괴", ShopCategory.MINING, 15);
-        add(Items.IRON_INGOT, "철 주괴", ShopCategory.MINING, 30);
-        add(Items.GOLD_INGOT, "금 주괴", ShopCategory.MINING, 48);
-        add(Items.REDSTONE, "레드스톤", ShopCategory.MINING, 10);
-        add(Items.LAPIS_LAZULI, "청금석", ShopCategory.MINING, 14);
+        add(Items.COPPER_INGOT, "구리 주괴", ShopCategory.MINING, 7);
+        add(Items.IRON_INGOT, "철 주괴", ShopCategory.MINING, 16);
+        add(Items.GOLD_INGOT, "금 주괴", ShopCategory.MINING, 26);
+        add(Items.REDSTONE, "레드스톤", ShopCategory.MINING, 5);
+        add(Items.LAPIS_LAZULI, "청금석", ShopCategory.MINING, 7);
+        add(Items.QUARTZ, "네더 석영", ShopCategory.MINING, 10);
+        add(Items.AMETHYST_SHARD, "자수정 조각", ShopCategory.MINING, 14);
+        add(Items.GLOWSTONE_DUST, "발광석 가루", ShopCategory.MINING, 10);
         add(Items.DIAMOND, "다이아몬드", ShopCategory.MINING, 220);
-        add(Items.EMERALD, "에메랄드", ShopCategory.MINING, 90);
+        add(Items.EMERALD, "에메랄드", ShopCategory.MINING, 22);
 
-        // 전리품 (Mob Drops)
+        // 전리품 (Mob Drops — 12종)
         add(Items.ROTTEN_FLESH, "썩은 살점", ShopCategory.MOB_DROPS, 5);
         add(Items.BONE, "뼈", ShopCategory.MOB_DROPS, 10);
         add(Items.STRING, "실", ShopCategory.MOB_DROPS, 9);
-        add(Items.GUNPOWDER, "화약", ShopCategory.MOB_DROPS, 20);
-        add(Items.ENDER_PEARL, "엔더 진주", ShopCategory.MOB_DROPS, 45);
-        add(Items.BLAZE_ROD, "블레이즈 막대", ShopCategory.MOB_DROPS, 65);
+        add(Items.SPIDER_EYE, "거미 눈", ShopCategory.MOB_DROPS, 8);
+        add(Items.GUNPOWDER, "화약", ShopCategory.MOB_DROPS, 13);
+        add(Items.ENDER_PEARL, "엔더 진주", ShopCategory.MOB_DROPS, 12);
         add(Items.SLIME_BALL, "슬라임볼", ShopCategory.MOB_DROPS, 24);
+        add(Items.MAGMA_CREAM, "마그마 크림", ShopCategory.MOB_DROPS, 22);
+        add(Items.BLAZE_ROD, "블레이즈 막대", ShopCategory.MOB_DROPS, 42);
         add(Items.PHANTOM_MEMBRANE, "팬텀 막", ShopCategory.MOB_DROPS, 55);
+        add(Items.BREEZE_ROD, "브리즈 막대기", ShopCategory.MOB_DROPS, 60);
+        add(Items.GHAST_TEAR, "가스트의 눈물", ShopCategory.MOB_DROPS, 80);
     }
 
     private void add(Item item, String displayName, ShopCategory category, long basePrice) {
@@ -139,7 +160,7 @@ public class DynamicShopService {
 
     public void loadOrInitMarket() {
         registerModdedCatalog();
-        db.executeInTransaction(conn -> {
+        Map<String, MarketPriceState> staged = db.executeInTransaction(conn -> {
             Map<String, MarketPriceState> loaded = new LinkedHashMap<>();
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT item_id, current_price, previous_price, cycle_volume, is_specialty FROM shop_market_state");
@@ -155,7 +176,7 @@ public class DynamicShopService {
             }
 
             long now = Instant.now().getEpochSecond();
-            boolean anySpecialty = loaded.values().stream().anyMatch(MarketPriceState::specialty);
+            Map<String, MarketPriceState> activeStates = new LinkedHashMap<>();
 
             for (ShopItemDef def : catalog) {
                 MarketPriceState state = loaded.get(def.id());
@@ -174,32 +195,91 @@ public class DynamicShopService {
                         ins.setLong(6, now);
                         ins.executeUpdate();
                     }
+                } else {
+                    // Clamp existing DB prices if catalog basePrice changed after a rebalance
+                    long clampedCur = Math.max(def.minPrice(), Math.min(def.maxPrice(), state.currentPrice()));
+                    long clampedPrev = Math.max(def.minPrice(), Math.min(def.maxPrice(), state.previousPrice()));
+                    if (clampedCur != state.currentPrice() || clampedPrev != state.previousPrice()) {
+                        state = new MarketPriceState(clampedCur, clampedPrev, state.cycleVolume(), state.specialty());
+                        try (PreparedStatement upd = conn.prepareStatement("""
+                                UPDATE shop_market_state
+                                SET current_price = ?, previous_price = ?, updated_at = ?
+                                WHERE item_id = ?
+                                """)) {
+                            upd.setLong(1, clampedCur);
+                            upd.setLong(2, clampedPrev);
+                            upd.setLong(3, now);
+                            upd.setString(4, def.id());
+                            upd.executeUpdate();
+                        }
+                    }
                 }
-                marketStates.put(def.id(), state);
+                activeStates.put(def.id(), state);
             }
 
+            boolean anySpecialty = activeStates.values().stream().anyMatch(MarketPriceState::specialty);
             if (!anySpecialty && !catalog.isEmpty()) {
-                pickInitialSpecialties(conn, now);
+                pickInitialSpecialties(conn, activeStates, now);
             }
-            return null;
+            return activeStates;
         });
 
+        marketStates.clear();
+        marketStates.putAll(staged);
         SmpCoreMod.LOGGER.info("Dynamic shop initialized with {} items.", catalog.size());
     }
 
-    private void pickInitialSpecialties(java.sql.Connection conn, long now) throws java.sql.SQLException {
-        List<ShopItemDef> shuffled = new ArrayList<>(catalog);
-        Collections.shuffle(shuffled, random);
-        int count = Math.min(Math.max(1, config.specialtyCount), shuffled.size());
-        for (int i = 0; i < count; i++) {
-            ShopItemDef def = shuffled.get(i);
-            MarketPriceState prev = marketStates.get(def.id());
+    /**
+     * Pick specialties across distinct categories first so large categories (like Fishing with Gone Fishing!)
+     * do not dominate both specialty slots every cycle.
+     */
+    private List<String> pickSpecialtyIds() {
+        int specCount = Math.min(Math.max(1, config.specialtyCount), catalog.size());
+        Map<ShopCategory, List<ShopItemDef>> byCategory = new LinkedHashMap<>();
+        for (ShopItemDef def : catalog) {
+            byCategory.computeIfAbsent(def.category(), k -> new ArrayList<>()).add(def);
+        }
+
+        List<ShopCategory> categories = new ArrayList<>(byCategory.keySet());
+        Collections.shuffle(categories, random);
+
+        List<String> picked = new ArrayList<>(specCount);
+        for (ShopCategory cat : categories) {
+            if (picked.size() >= specCount) break;
+            List<ShopItemDef> items = byCategory.get(cat);
+            if (items != null && !items.isEmpty()) {
+                picked.add(items.get(random.nextInt(items.size())).id());
+            }
+        }
+
+        // Fallback if specialtyCount exceeds the number of categories
+        if (picked.size() < specCount) {
+            List<ShopItemDef> remaining = new ArrayList<>();
+            for (ShopItemDef def : catalog) {
+                if (!picked.contains(def.id())) {
+                    remaining.add(def);
+                }
+            }
+            Collections.shuffle(remaining, random);
+            for (ShopItemDef def : remaining) {
+                if (picked.size() >= specCount) break;
+                picked.add(def.id());
+            }
+        }
+        return picked;
+    }
+
+    private void pickInitialSpecialties(java.sql.Connection conn, Map<String, MarketPriceState> activeStates, long now) throws java.sql.SQLException {
+        List<String> specialtyIds = pickSpecialtyIds();
+        for (String id : specialtyIds) {
+            MarketPriceState prev = activeStates.get(id);
+            if (prev == null) continue;
             MarketPriceState updated = new MarketPriceState(prev.currentPrice(), prev.previousPrice(), prev.cycleVolume(), true);
-            marketStates.put(def.id(), updated);
+            activeStates.put(id, updated);
             try (PreparedStatement ps = conn.prepareStatement(
                     "UPDATE shop_market_state SET is_specialty = 1, updated_at = ? WHERE item_id = ?")) {
                 ps.setLong(1, now);
-                ps.setString(2, def.id());
+                ps.setString(2, id);
                 ps.executeUpdate();
             }
         }
@@ -218,13 +298,21 @@ public class DynamicShopService {
     }
 
     public void refreshMarket(MinecraftServer server) {
-        List<ShopItemDef> specialties = new ArrayList<>(catalog);
-        Collections.shuffle(specialties, random);
-        int specCount = Math.min(Math.max(1, config.specialtyCount), specialties.size());
-        List<String> specialtyIds = specialties.subList(0, specCount).stream().map(ShopItemDef::id).toList();
+        List<String> specialtyIds = pickSpecialtyIds();
 
-        db.executeInTransaction(conn -> {
+        Map<String, MarketPriceState> staged = db.executeInTransaction(conn -> {
             long now = Instant.now().getEpochSecond();
+            Map<String, MarketPriceState> nextMap = new LinkedHashMap<>();
+
+            // Prune stale shop_volume_history entries older than 24 hours so the table stays bounded
+            try (PreparedStatement prune = conn.prepareStatement(
+                    "DELETE FROM shop_volume_history WHERE cycle_timestamp < ?")) {
+                prune.setLong(1, now - 86_400L);
+                prune.executeUpdate();
+            }
+
+            double capGold = Math.max(1.0, config.volumePressureCapGold);
+            double maxDrop = Math.clamp(config.maxVolumePressureDrop, 0.0, 0.50);
 
             for (ShopItemDef def : catalog) {
                 MarketPriceState oldState = marketStates.getOrDefault(
@@ -247,16 +335,18 @@ public class DynamicShopService {
                     }
                 }
 
-                // Mean reversion + volume supply pressure + random market fluctuation
+                // Mean reversion + value-based volume supply pressure + random market fluctuation
                 double reverted = oldState.currentPrice() * 0.70 + def.basePrice() * 0.30;
-                double volumeFactor = Math.max(0.75, 1.0 - (oldState.cycleVolume() * config.volumePressureFactor));
+                double goldSoldAtBase = (double) oldState.cycleVolume() * def.basePrice();
+                double pressureDrop = Math.min(maxDrop, (goldSoldAtBase / capGold) * maxDrop);
+                double volumeFactor = 1.0 - pressureDrop;
                 double noise = 1.0 + ((random.nextDouble() * 2.0) - 1.0) * config.maxRandomFluctuation;
                 long rawNext = Math.round(reverted * volumeFactor * noise);
                 long nextPrice = Math.max(def.minPrice(), Math.min(def.maxPrice(), rawNext));
 
                 boolean isSpec = specialtyIds.contains(def.id());
                 MarketPriceState nextState = new MarketPriceState(nextPrice, oldState.currentPrice(), 0L, isSpec);
-                marketStates.put(def.id(), nextState);
+                nextMap.put(def.id(), nextState);
 
                 try (PreparedStatement upd = conn.prepareStatement("""
                         UPDATE shop_market_state
@@ -271,10 +361,13 @@ public class DynamicShopService {
                     upd.executeUpdate();
                 }
             }
-            return null;
+            return nextMap;
         });
 
+        // Apply staged updates only AFTER SQLite commit succeeds
+        marketStates.putAll(staged);
         ticksUntilNextCycle = cycleTicks();
+        marketVersion.incrementAndGet();
 
         if (server != null) {
             StringBuilder specNames = new StringBuilder();
@@ -289,7 +382,7 @@ public class DynamicShopService {
             Component msg = Component.literal("[시세 상점] ")
                     .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
                     .append(Component.literal("시세가 갱신되었습니다! ").withStyle(ChatFormatting.YELLOW))
-                    .append(Component.literal("★ 특산물(1.5배): ").withStyle(ChatFormatting.AQUA))
+                    .append(Component.literal(String.format("★ 특산물(%.1f배): ", config.specialtyMultiplier)).withStyle(ChatFormatting.AQUA))
                     .append(Component.literal(specNames.toString()).withStyle(ChatFormatting.WHITE));
             server.getPlayerList().broadcastSystemMessage(msg, false);
         }
@@ -330,9 +423,10 @@ public class DynamicShopService {
 
         Inventory inv = player.getInventory();
         int remaining = maxToSell;
-        int removed = 0;
+        int toRemoveTotal = 0;
         long unitPrice = getEffectivePrice(def);
         long earned = 0L;
+        List<int[]> plan = new ArrayList<>(); // [slotIndex, takeCount]
 
         for (int i = 0; i < inv.getContainerSize() && remaining > 0; i++) {
             ItemStack stack = inv.getItem(i);
@@ -340,25 +434,69 @@ public class DynamicShopService {
                 int take = Math.min(stack.getCount(), remaining);
                 CropGrade grade = CropGrade.fromStack(stack);
                 long stackUnit = Math.max(1L, Math.round(unitPrice * grade.priceMultiplier()));
-                earned += stackUnit * take;
-                stack.shrink(take);
-                removed += take;
+                try {
+                    earned = Math.addExact(earned, Math.multiplyExact(stackUnit, take));
+                } catch (ArithmeticException e) {
+                    player.sendSystemMessage(Component.literal("[상점] 계좌 잔액 한도 초과로 판매할 수 없습니다.")
+                            .withStyle(ChatFormatting.RED));
+                    return new SellResult(0, 0L);
+                }
+                plan.add(new int[]{i, take});
+                toRemoveTotal += take;
                 remaining -= take;
             }
         }
 
-        if (removed <= 0) {
+        if (toRemoveTotal <= 0) {
             return new SellResult(0, 0L);
         }
 
-        economy.deposit(player.getUUID(), player.getName().getString(), earned, "SHOP_SELL:" + def.id() + "x" + removed);
-        incrementVolume(def.id(), removed);
-        return new SellResult(removed, earned);
+        // Deposit BEFORE mutating inventory so items are never lost if deposit fails
+        try {
+            economy.deposit(player.getUUID(), player.getName().getString(), earned, "SHOP_SELL:" + def.id() + "x" + toRemoveTotal);
+        } catch (RuntimeException e) {
+            SmpCoreMod.LOGGER.error("Shop sellItem deposit failed for {}", player.getName().getString(), e);
+            player.sendSystemMessage(Component.literal("[상점] 입금에 실패하여 아이템을 보존했습니다. (잔액 한도 초과 또는 오류)")
+                    .withStyle(ChatFormatting.RED));
+            return new SellResult(0, 0L);
+        }
+
+        for (int[] step : plan) {
+            inv.getItem(step[0]).shrink(step[1]);
+        }
+        incrementVolume(def.id(), toRemoveTotal);
+        return new SellResult(toRemoveTotal, earned);
+    }
+
+    public SellResult estimateInventorySellAll(ServerPlayer player) {
+        Inventory inv = player.getInventory();
+        int totalItems = 0;
+        long totalEarned = 0L;
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack stack = inv.getItem(i);
+            if (stack.isEmpty() || stack.isEnchanted()) {
+                continue;
+            }
+            ShopItemDef def = byItem.get(stack.getItem());
+            if (def != null) {
+                int count = stack.getCount();
+                CropGrade grade = CropGrade.fromStack(stack);
+                long stackUnit = Math.max(1L, Math.round(getEffectivePrice(def) * grade.priceMultiplier()));
+                try {
+                    totalEarned = Math.addExact(totalEarned, Math.multiplyExact(stackUnit, count));
+                } catch (ArithmeticException e) {
+                    totalEarned = Long.MAX_VALUE;
+                }
+                totalItems += count;
+            }
+        }
+        return new SellResult(totalItems, totalEarned);
     }
 
     public SellResult sellAllFromInventory(ServerPlayer player) {
         Inventory inv = player.getInventory();
         Map<ShopItemDef, Integer> soldMap = new LinkedHashMap<>();
+        List<Integer> slotsToClear = new ArrayList<>();
         long totalEarned = 0L;
 
         for (int i = 0; i < inv.getContainerSize(); i++) {
@@ -371,8 +509,14 @@ public class DynamicShopService {
                 int count = stack.getCount();
                 CropGrade grade = CropGrade.fromStack(stack);
                 long stackUnit = Math.max(1L, Math.round(getEffectivePrice(def) * grade.priceMultiplier()));
-                totalEarned += stackUnit * count;
-                stack.setCount(0);
+                try {
+                    totalEarned = Math.addExact(totalEarned, Math.multiplyExact(stackUnit, count));
+                } catch (ArithmeticException e) {
+                    player.sendSystemMessage(Component.literal("[상점] 계좌 잔액 한도 초과로 일괄 판매할 수 없습니다.")
+                            .withStyle(ChatFormatting.RED));
+                    return new SellResult(0, 0L);
+                }
+                slotsToClear.add(i);
                 soldMap.merge(def, count, Integer::sum);
             }
         }
@@ -382,14 +526,24 @@ public class DynamicShopService {
         }
 
         int totalItems = 0;
-        for (Map.Entry<ShopItemDef, Integer> entry : soldMap.entrySet()) {
-            ShopItemDef def = entry.getKey();
-            int count = entry.getValue();
+        for (int count : soldMap.values()) {
             totalItems += count;
-            incrementVolume(def.id(), count);
         }
 
-        economy.deposit(player.getUUID(), player.getName().getString(), totalEarned, "SHOP_SELL_ALL:x" + totalItems);
+        // Deposit BEFORE mutating inventory or volumes
+        try {
+            economy.deposit(player.getUUID(), player.getName().getString(), totalEarned, "SHOP_SELL_ALL:x" + totalItems);
+        } catch (RuntimeException e) {
+            SmpCoreMod.LOGGER.error("Shop sellAll deposit failed for {}", player.getName().getString(), e);
+            player.sendSystemMessage(Component.literal("[상점] 입금에 실패하여 아이템을 보존했습니다. (잔액 한도 초과 또는 오류)")
+                    .withStyle(ChatFormatting.RED));
+            return new SellResult(0, 0L);
+        }
+
+        for (int slot : slotsToClear) {
+            inv.getItem(slot).setCount(0);
+        }
+        incrementVolumes(soldMap);
         return new SellResult(totalItems, totalEarned);
     }
 
@@ -402,7 +556,11 @@ public class DynamicShopService {
             if (def != null) {
                 CropGrade grade = CropGrade.fromStack(stack);
                 long unit = Math.max(1L, Math.round(getEffectivePrice(def) * grade.priceMultiplier()));
-                total += unit * stack.getCount();
+                try {
+                    total = Math.addExact(total, Math.multiplyExact(unit, stack.getCount()));
+                } catch (ArithmeticException e) {
+                    return Long.MAX_VALUE;
+                }
             }
         }
         return total;
@@ -410,6 +568,7 @@ public class DynamicShopService {
 
     public SellResult sellFromContainer(ServerPlayer player, net.minecraft.world.Container container) {
         Map<ShopItemDef, Integer> soldMap = new LinkedHashMap<>();
+        List<Integer> slotsToClear = new ArrayList<>();
         long totalEarned = 0L;
 
         for (int i = 0; i < container.getContainerSize(); i++) {
@@ -420,8 +579,14 @@ public class DynamicShopService {
                 int count = stack.getCount();
                 CropGrade grade = CropGrade.fromStack(stack);
                 long unit = Math.max(1L, Math.round(getEffectivePrice(def) * grade.priceMultiplier()));
-                totalEarned += unit * count;
-                container.setItem(i, ItemStack.EMPTY);
+                try {
+                    totalEarned = Math.addExact(totalEarned, Math.multiplyExact(unit, count));
+                } catch (ArithmeticException e) {
+                    player.sendSystemMessage(Component.literal("[상점] 계좌 잔액 한도 초과로 판매할 수 없습니다.")
+                            .withStyle(ChatFormatting.RED));
+                    return new SellResult(0, 0L);
+                }
+                slotsToClear.add(i);
                 soldMap.merge(def, count, Integer::sum);
             }
         }
@@ -431,19 +596,28 @@ public class DynamicShopService {
         }
 
         int totalItems = 0;
-        for (Map.Entry<ShopItemDef, Integer> entry : soldMap.entrySet()) {
-            totalItems += entry.getValue();
-            incrementVolume(entry.getKey().id(), entry.getValue());
+        for (int count : soldMap.values()) {
+            totalItems += count;
         }
 
-        economy.deposit(player.getUUID(), player.getName().getString(), totalEarned, "SHOP_SELL_BOX:x" + totalItems);
+        // Deposit BEFORE removing container items or incrementing volumes
+        try {
+            economy.deposit(player.getUUID(), player.getName().getString(), totalEarned, "SHOP_SELL_BOX:x" + totalItems);
+        } catch (RuntimeException e) {
+            SmpCoreMod.LOGGER.error("Shop sellFromContainer deposit failed for {}", player.getName().getString(), e);
+            player.sendSystemMessage(Component.literal("[상점] 입금에 실패하여 아이템을 보존했습니다. (잔액 한도 초과 또는 오류)")
+                    .withStyle(ChatFormatting.RED));
+            return new SellResult(0, 0L);
+        }
+
+        for (int slot : slotsToClear) {
+            container.setItem(slot, ItemStack.EMPTY);
+        }
+        incrementVolumes(soldMap);
         return new SellResult(totalItems, totalEarned);
     }
 
     private void incrementVolume(String itemId, int amount) {
-        marketStates.computeIfPresent(itemId, (k, v) ->
-                new MarketPriceState(v.currentPrice(), v.previousPrice(), v.cycleVolume() + amount, v.specialty())
-        );
         db.execute(conn -> {
             try (PreparedStatement ps = conn.prepareStatement(
                     "UPDATE shop_market_state SET cycle_volume = cycle_volume + ? WHERE item_id = ?")) {
@@ -453,5 +627,30 @@ public class DynamicShopService {
             }
             return null;
         });
+        marketStates.computeIfPresent(itemId, (k, v) ->
+                new MarketPriceState(v.currentPrice(), v.previousPrice(), v.cycleVolume() + amount, v.specialty())
+        );
+    }
+
+    private void incrementVolumes(Map<ShopItemDef, Integer> soldMap) {
+        db.executeInTransaction(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE shop_market_state SET cycle_volume = cycle_volume + ? WHERE item_id = ?")) {
+                for (Map.Entry<ShopItemDef, Integer> entry : soldMap.entrySet()) {
+                    ps.setLong(1, entry.getValue());
+                    ps.setString(2, entry.getKey().id());
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            return null;
+        });
+        for (Map.Entry<ShopItemDef, Integer> entry : soldMap.entrySet()) {
+            String itemId = entry.getKey().id();
+            int amount = entry.getValue();
+            marketStates.computeIfPresent(itemId, (k, v) ->
+                    new MarketPriceState(v.currentPrice(), v.previousPrice(), v.cycleVolume() + amount, v.specialty())
+            );
+        }
     }
 }

@@ -2,16 +2,20 @@ package com.zero624.smpcore.stock;
 
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
+import com.zero624.smpcore.menu.MainMenuGui;
+import com.zero624.smpcore.util.SoundHelper;
+import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
 import eu.pb4.sgui.api.gui.SimpleGui;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import com.zero624.smpcore.util.SoundHelper;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.Items;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -21,20 +25,169 @@ public class StockGui extends SimpleGui {
     private final SmpConfig config;
     private StockProductMode currentMode = StockProductMode.NORMAL;
     private boolean allInBuyMode = false;
+    private boolean titleInitialized = false;
+    private long lastMarketVersion;
+    private long cachedBalance = 0L;
+    private Map<String, StockService.Holding> cachedHoldings = Map.of();
+    private int tickCounter = 0;
 
     public StockGui(ServerPlayer player, StockService stocks, EconomyService economy, SmpConfig config) {
         super(MenuType.GENERIC_9x4, player, false);
         this.stocks = stocks;
         this.economy = economy;
         this.config = config;
-        refreshUi();
+        this.lastMarketVersion = stocks.getMarketVersion();
+        refreshCache();
+        refreshUi(true);
     }
 
-    private void refreshUi() {
-        this.setTitle(Component.literal("SMP 주식 거래소 [" + currentMode.label() + "] (수수료 "
-                + Math.round(config.stockSellFeeRate * 100) + "%)")
-                .withStyle(ChatFormatting.DARK_BLUE, ChatFormatting.BOLD));
+    private void refreshCache() {
+        this.cachedBalance = economy.getBalance(player.getUUID());
+        this.cachedHoldings = stocks.getHoldings(player.getUUID());
+    }
 
+    private static boolean isNormalClick(ClickType type) {
+        return type == ClickType.MOUSE_LEFT
+                || type == ClickType.MOUSE_RIGHT
+                || type == ClickType.MOUSE_LEFT_SHIFT
+                || type == ClickType.MOUSE_RIGHT_SHIFT;
+    }
+
+    private static String formatPercent(double pct) {
+        if (Math.abs(pct - Math.rint(pct)) < 1e-6) {
+            return String.format("%.0f%%", pct);
+        }
+        return String.format("%.1f%%", pct);
+    }
+
+    @Override
+    public boolean stillValid() {
+        return player.isAlive() && !player.isRemoved();
+    }
+
+    @Override
+    public boolean canSpectatorsClick() {
+        return false;
+    }
+
+    @Override
+    public boolean onAnyClick(int index, ClickType type, ContainerInput action) {
+        if (!player.isAlive() || player.isRemoved()) {
+            return false;
+        }
+        return super.onAnyClick(index, type, action);
+    }
+
+    @Override
+    public void onTick() {
+        tickCounter++;
+        long currentVer = stocks.getMarketVersion();
+        if (currentVer != lastMarketVersion) {
+            lastMarketVersion = currentVer;
+            refreshCache();
+            refreshUi(false);
+            return;
+        }
+        if (tickCounter % 60 == 0) {
+            refreshCache();
+        }
+        if (tickCounter % 20 == 0) {
+            updatePortfolioSlot(cachedHoldings);
+        }
+    }
+
+    private void updateNewsMuteSlot() {
+        boolean muted = stocks.isNewsMuted(player.getUUID());
+        GuiElementBuilder muteBtn = new GuiElementBuilder(muted ? Items.DYE.gray() : Items.BELL)
+                .setName(Component.literal("증시 속보 알림: ")
+                        .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
+                        .append(Component.literal(muted ? "OFF" : "ON")
+                                .withStyle(muted ? ChatFormatting.RED : ChatFormatting.GREEN, ChatFormatting.BOLD)))
+                .addLoreLine(Component.literal(muted
+                        ? "5분마다 출력되는 [증시 속보] 숨김 중 (/stock mute)"
+                        : "5분마다 출력되는 [증시 속보] 수신 중 (/stock mute)").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal(muted ? "▶ 클릭하여 알림 켜기 (ON)" : "▶ 클릭하여 알림 끄기 (OFF)")
+                        .withStyle(muted ? ChatFormatting.GREEN : ChatFormatting.RED))
+                .setCallback(type -> {
+                    if (!isNormalClick(type)) return;
+                    boolean nowMuted = stocks.toggleNewsMute(player);
+                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.6f, nowMuted ? 0.8f : 1.2f);
+                    player.sendSystemMessage(Component.literal(nowMuted
+                            ? "[주식] 증시 속보 알림을 숨겼습니다."
+                            : "[주식] 증시 속보 알림을 다시 표시합니다.")
+                            .withStyle(nowMuted ? ChatFormatting.GRAY : ChatFormatting.GREEN));
+                    updateNewsMuteSlot();
+                });
+        if (!muted) muteBtn.glow();
+        this.setSlot(5, muteBtn);
+    }
+
+    private void updatePortfolioSlot(Map<String, StockService.Holding> holdings) {
+        long secs = stocks.getSecondsUntilNextCycle();
+        long maxShares = Math.max(1L, config.stockMaxSharesPerSymbol);
+        long totalStockValue = 0L;
+        long totalCostBasis = 0L;
+        List<Component> positionLines = new ArrayList<>();
+        for (StockDef def : stocks.getCatalog()) {
+            for (StockProductMode m : StockProductMode.values()) {
+                String sym = m.symbolFor(def.symbol());
+                StockService.Holding h = holdings.get(sym);
+                if (h != null && h.shares() > 0) {
+                    long curPrice = stocks.getState(def, m).currentPrice();
+                    long posVal;
+                    long posCost;
+                    try {
+                        posVal = Math.multiplyExact(curPrice, h.shares());
+                        totalStockValue = Math.addExact(totalStockValue, posVal);
+                    } catch (ArithmeticException e) {
+                        posVal = Long.MAX_VALUE;
+                        totalStockValue = Long.MAX_VALUE;
+                    }
+                    try {
+                        posCost = Math.multiplyExact(h.avgBuyPrice(), h.shares());
+                        totalCostBasis = Math.addExact(totalCostBasis, posCost);
+                    } catch (ArithmeticException e) {
+                        posCost = Long.MAX_VALUE;
+                        totalCostBasis = Long.MAX_VALUE;
+                    }
+                    double pnlPct = h.avgBuyPrice() > 0
+                            ? ((double) (curPrice - h.avgBuyPrice()) / h.avgBuyPrice()) * 100.0
+                            : 0.0;
+                    positionLines.add(Component.literal(String.format(" • [%s] %,d주 (%s, %+.1f%%)",
+                                    sym, h.shares(), config.formatMoney(posVal), pnlPct))
+                            .withStyle(pnlPct >= 0 ? ChatFormatting.GREEN : ChatFormatting.RED));
+                }
+            }
+        }
+        GuiElementBuilder portfolio = new GuiElementBuilder(Items.GOLD_INGOT)
+                .setName(Component.literal("내 투자 현황").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
+                .addLoreLine(Component.literal("현금 잔액: " + config.formatMoney(cachedBalance)).withStyle(ChatFormatting.YELLOW))
+                .addLoreLine(Component.literal("전체 주식 평가액: " + config.formatMoney(totalStockValue)).withStyle(ChatFormatting.AQUA));
+        if (totalCostBasis > 0 && totalStockValue < Long.MAX_VALUE && totalCostBasis < Long.MAX_VALUE) {
+            long pnl = totalStockValue - totalCostBasis;
+            double totalPnlPct = ((double) pnl / totalCostBasis) * 100.0;
+            String sign = pnl >= 0 ? "+" : "-";
+            portfolio.addLoreLine(Component.literal(String.format("총 평가 손익: %s%s (%+.1f%%)",
+                            sign, config.formatMoney(Math.abs(pnl)), totalPnlPct))
+                    .withStyle(pnl >= 0 ? ChatFormatting.GREEN : ChatFormatting.RED));
+        }
+        portfolio.addLoreLine(Component.literal(String.format("다음 주가 갱신: %d분 %02d초", secs / 60, secs % 60)).withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("종목당 최대 보유: " + String.format("%,d주", maxShares)).withStyle(ChatFormatting.DARK_GRAY));
+        if (!positionLines.isEmpty()) {
+            portfolio.addLoreLine(Component.empty());
+            portfolio.addLoreLine(Component.literal("보유 포지션 (" + positionLines.size() + "종):").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD));
+            int limit = Math.min(6, positionLines.size());
+            for (int i = 0; i < limit; i++) {
+                portfolio.addLoreLine(positionLines.get(i));
+            }
+            if (positionLines.size() > limit) {
+                portfolio.addLoreLine(Component.literal(" … 외 " + (positionLines.size() - limit) + "종").withStyle(ChatFormatting.DARK_GRAY));
+            }
+        }
+        this.setSlot(6, portfolio);
+    }
+
+    private void refreshUi(boolean updateTitle) {
         for (int i = 0; i < 36; i++) {
             this.clearSlot(i);
         }
@@ -46,46 +199,40 @@ public class StockGui extends SimpleGui {
             this.setSlot(27 + i, filler);
         }
 
-        // Mode tabs (slots 1, 2, 3, 4)
+        Map<String, StockService.Holding> holdings = cachedHoldings;
+
+        // Mode tabs (slots 1, 2, 3, 4) with held-position badge
         StockProductMode[] modes = StockProductMode.values();
         for (int i = 0; i < modes.length; i++) {
             StockProductMode mode = modes[i];
             boolean selected = (mode == currentMode);
+            int heldInMode = 0;
+            for (StockDef def : stocks.getCatalog()) {
+                StockService.Holding h = holdings.get(mode.symbolFor(def.symbol()));
+                if (h != null && h.shares() > 0) heldInMode++;
+            }
             GuiElementBuilder tab = new GuiElementBuilder(mode.icon())
-                    .setName(Component.literal((selected ? "▶ " : "") + mode.label())
-                            .withStyle(mode.color(), selected ? ChatFormatting.BOLD : ChatFormatting.RESET))
-                    .addLoreLine(Component.literal(mode.description()).withStyle(ChatFormatting.GRAY))
-                    .setCallback(() -> {
+                    .setName(Component.literal((selected ? "▶ " : "") + mode.label()
+                                    + (heldInMode > 0 ? " (" + heldInMode + ")" : ""))
+                            .withStyle(style -> style.withColor(mode.color()).withBold(selected).withItalic(false)))
+                    .addLoreLine(Component.literal(mode.description()).withStyle(ChatFormatting.GRAY));
+            if (heldInMode > 0) {
+                tab.addLoreLine(Component.literal("★ 보유 종목: " + heldInMode + "종").withStyle(ChatFormatting.AQUA));
+            }
+            tab.setCallback(type -> {
+                        if (!isNormalClick(type)) return;
                         if (this.currentMode != mode) {
                             this.currentMode = mode;
                             SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                            refreshUi();
+                            refreshUi(true);
                         }
                     });
             if (selected) tab.glow();
             this.setSlot(1 + i, tab);
         }
 
-        long balance = economy.getBalance(player.getUUID());
-        long secs = stocks.getSecondsUntilNextCycle();
-        Map<String, StockService.Holding> holdings = stocks.getHoldings(player.getUUID());
-
-        long totalStockValue = 0L;
-        for (StockDef def : stocks.getCatalog()) {
-            for (StockProductMode m : StockProductMode.values()) {
-                StockService.Holding h = holdings.get(m.symbolFor(def.symbol()));
-                if (h != null && h.shares() > 0) {
-                    totalStockValue += stocks.getState(def, m).currentPrice() * h.shares();
-                }
-            }
-        }
-
-        // Portfolio summary (slot 6)
-        this.setSlot(6, new GuiElementBuilder(Items.GOLD_INGOT)
-                .setName(Component.literal("내 투자 현황").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
-                .addLoreLine(Component.literal("현금 잔액: " + config.formatMoney(balance)).withStyle(ChatFormatting.YELLOW))
-                .addLoreLine(Component.literal("전체 주식 평가액: " + config.formatMoney(totalStockValue)).withStyle(ChatFormatting.AQUA))
-                .addLoreLine(Component.literal(String.format("다음 주가 갱신: %d분 %02d초", secs / 60, secs % 60)).withStyle(ChatFormatting.GRAY)));
+        updateNewsMuteSlot();
+        updatePortfolioSlot(holdings);
 
         // All-in Buy Toggle button (slot 7)
         GuiElementBuilder allInBtn = new GuiElementBuilder(allInBuyMode ? Items.EMERALD_BLOCK : Items.CONCRETE.gray())
@@ -95,10 +242,11 @@ public class StockGui extends SimpleGui {
                         ? "좌클릭 시 보유 골드로 최대 수량 즉시 매수!"
                         : "켜면 좌클릭 한 번에 전액 매수할 수 있습니다.")
                         .withStyle(allInBuyMode ? ChatFormatting.YELLOW : ChatFormatting.DARK_GRAY))
-                .setCallback(() -> {
+                .setCallback(type -> {
+                    if (!isNormalClick(type)) return;
                     allInBuyMode = !allInBuyMode;
                     SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.6f, allInBuyMode ? 1.3f : 0.8f);
-                    refreshUi();
+                    refreshUi(false);
                 });
         if (allInBuyMode) allInBtn.glow();
         this.setSlot(7, allInBtn);
@@ -106,11 +254,14 @@ public class StockGui extends SimpleGui {
         // Close button (slot 8)
         this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
                 .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(() -> this.close()));
+                .setCallback(type -> {
+                    if (isNormalClick(type)) this.close();
+                }));
 
         // Stock cards (slots 10..12, 14..16)
         List<StockDef> list = stocks.getCatalog();
         int[] slots = {10, 11, 12, 14, 15, 16};
+        long maxShares = Math.max(1L, config.stockMaxSharesPerSymbol);
         for (int i = 0; i < list.size() && i < slots.length; i++) {
             StockDef def = list.get(i);
             String sym = currentMode.symbolFor(def.symbol());
@@ -147,7 +298,8 @@ public class StockGui extends SimpleGui {
                         ? ((double) (st.currentPrice() - h.avgBuyPrice()) / h.avgBuyPrice()) * 100.0
                         : 0.0;
                 el.glow();
-                el.addLoreLine(Component.literal("보유 수량: " + h.shares() + "주 (평단 " + config.formatMoney(h.avgBuyPrice()) + ")")
+                el.addLoreLine(Component.literal("보유 수량: " + String.format("%,d주", h.shares())
+                        + " (평단 " + config.formatMoney(h.avgBuyPrice()) + ")")
                         .withStyle(ChatFormatting.AQUA));
                 el.addLoreLine(Component.literal(String.format("평가 수익률: %+.1f%%", pnlPct))
                         .withStyle(pnlPct >= 0 ? ChatFormatting.GREEN : ChatFormatting.RED));
@@ -164,38 +316,69 @@ public class StockGui extends SimpleGui {
 
             StockProductMode selectedMode = currentMode;
             el.setCallback(type -> {
+                if (!isNormalClick(type)) return;
+                // Always read LIVE state so an open GUI never trades on a stale price
+                StockService.StockState liveSt = stocks.getState(def, selectedMode);
                 if (type.isLeft) {
-                    int qty;
+                    long qty;
                     if (allInBuyMode) {
-                        long unitPrice = Math.max(1L, st.currentPrice());
+                        long unitPrice = Math.max(1L, liveSt.currentPrice());
                         long curBal = economy.getBalance(player.getUUID());
-                        qty = (int) Math.min(Integer.MAX_VALUE, curBal / unitPrice);
+                        StockService.Holding curH = stocks.getHoldings(player.getUUID()).get(sym);
+                        long alreadyHeld = curH != null ? curH.shares() : 0L;
+                        long capRoom = Math.max(0L, maxShares - alreadyHeld);
+                        qty = Math.min(capRoom, curBal / unitPrice);
                         if (qty <= 0) {
                             SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
-                            player.sendSystemMessage(Component.literal("[주식] 1주도 매수할 잔액이 부족합니다.").withStyle(ChatFormatting.RED));
+                            player.sendSystemMessage(Component.literal(capRoom <= 0
+                                    ? "[주식] 종목당 최대 보유 한도(" + String.format("%,d주", maxShares) + ")에 도달했습니다."
+                                    : "[주식] 1주도 매수할 잔액이 부족합니다.").withStyle(ChatFormatting.RED));
                             return;
                         }
                     } else {
-                        qty = type.shift ? 10 : 1;
+                        qty = type.shift ? 10L : 1L;
                     }
-                    if (stocks.buyShares(player, def, selectedMode, qty)) {
-                        SoundHelper.play(player, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.7f, 1.2f);
-                        player.sendSystemMessage(Component.literal("[주식] " + displayName + " " + qty + "주 매수 완료! (-"
-                                + config.formatMoney(st.currentPrice() * qty) + ")").withStyle(ChatFormatting.GREEN));
-                        refreshUi();
-                    } else {
-                        SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
-                        player.sendSystemMessage(Component.literal("[주식] 잔액이 부족합니다.").withStyle(ChatFormatting.RED));
+                    StockService.BuyStockResult res = stocks.buyShares(player, def, selectedMode, qty);
+                    switch (res.status()) {
+                        case SUCCESS -> {
+                            refreshCache();
+                            SoundHelper.play(player, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.7f, 1.2f);
+                            player.sendSystemMessage(Component.literal("[주식] " + displayName + " "
+                                    + String.format("%,d주", res.sharesBought()) + " 매수 완료! (-"
+                                    + config.formatMoney(res.totalCost()) + ")").withStyle(ChatFormatting.GREEN));
+                            refreshUi(false);
+                        }
+                        case MAX_SHARES_EXCEEDED -> {
+                            SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
+                            player.sendSystemMessage(Component.literal("[주식] 종목당 최대 보유 한도("
+                                    + String.format("%,d주", maxShares) + ")를 초과할 수 없습니다.")
+                                    .withStyle(ChatFormatting.RED));
+                        }
+                        case INSUFFICIENT_FUNDS -> {
+                            SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
+                            player.sendSystemMessage(Component.literal("[주식] 잔액이 부족합니다.").withStyle(ChatFormatting.RED));
+                        }
+                        default -> SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
                     }
                 } else if (type.isRight) {
-                    int qty = type.shift ? Integer.MAX_VALUE : 1;
-                    StockService.SellStockResult res = stocks.sellShares(player, def, selectedMode, qty);
+                    long qty = type.shift ? Long.MAX_VALUE : 1L;
+                    StockService.SellStockResult res;
+                    try {
+                        res = stocks.sellShares(player, def, selectedMode, qty);
+                    } catch (ArithmeticException e) {
+                        SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
+                        player.sendSystemMessage(Component.literal("[주식] 계좌 잔액 한도 초과로 매도할 수 없습니다.")
+                                .withStyle(ChatFormatting.RED));
+                        return;
+                    }
                     if (res.sharesSold() > 0) {
+                        refreshCache();
                         SoundHelper.play(player, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.7f, 0.9f);
-                        player.sendSystemMessage(Component.literal("[주식] " + displayName + " " + res.sharesSold() + "주 매도 → +"
+                        player.sendSystemMessage(Component.literal("[주식] " + displayName + " "
+                                + String.format("%,d주", res.sharesSold()) + " 매도 → +"
                                 + config.formatMoney(res.netAmount()) + " (수수료 " + config.formatMoney(res.feeBurned()) + " 소각)")
                                 .withStyle(ChatFormatting.YELLOW));
-                        refreshUi();
+                        refreshUi(false);
                     } else {
                         SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
                     }
@@ -203,6 +386,24 @@ public class StockGui extends SimpleGui {
             });
 
             this.setSlot(slots[i], el);
+        }
+
+        // Back to Main Menu (slot 27)
+        this.setSlot(27, new GuiElementBuilder(Items.COMPASS)
+                .setName(Component.literal("◀ 통합 메뉴로 돌아가기").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+                .addLoreLine(Component.literal("/menu 메인 허브로 이동").withStyle(ChatFormatting.GRAY))
+                .setCallback(type -> {
+                    if (!isNormalClick(type)) return;
+                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
+                    MainMenuGui.openFor(player);
+                }));
+
+        // Update title AFTER populating slots so forceUpdateAll sends fresh slots without 1-tick flash
+        if (updateTitle || !titleInitialized) {
+            titleInitialized = true;
+            this.setTitle(Component.literal("SMP 주식 거래소 [" + currentMode.label() + "] (수수료 "
+                    + formatPercent(Math.max(0.0, config.stockSellFeeRate) * 100.0) + ")")
+                    .withStyle(ChatFormatting.DARK_BLUE, ChatFormatting.BOLD));
         }
     }
 }

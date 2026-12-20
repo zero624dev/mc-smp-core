@@ -10,21 +10,28 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class EconomyService {
     private final DatabaseManager db;
     private final SmpConfig config;
+    private final Map<UUID, Long> balanceCache = new ConcurrentHashMap<>();
 
     public EconomyService(DatabaseManager db, SmpConfig config) {
         this.db = db;
         this.config = config;
     }
 
+    public void evictCache(UUID uuid) {
+        balanceCache.remove(uuid);
+    }
+
     public record BalanceEntry(UUID uuid, String name, long balance) {}
 
-    public void ensureAccount(UUID uuid, String name) {
-        db.executeInTransaction(conn -> {
+    public boolean ensureAccount(UUID uuid, String name) {
+        return db.executeInTransaction(conn -> {
             long now = Instant.now().getEpochSecond();
             boolean exists = accountExists(conn, uuid);
             if (!exists) {
@@ -40,6 +47,8 @@ public class EconomyService {
                 if (starter > 0) {
                     insertLedger(conn, uuid, starter, starter, "STARTER_GRANT", now);
                 }
+                db.runAfterCommit(() -> balanceCache.put(uuid, starter));
+                return true;
             } else {
                 try (PreparedStatement ps = conn.prepareStatement(
                         "UPDATE accounts SET name = ?, updated_at = ? WHERE uuid = ?")) {
@@ -48,46 +57,58 @@ public class EconomyService {
                     ps.setString(3, uuid.toString());
                     ps.executeUpdate();
                 }
+                long current = queryBalance(conn, uuid);
+                db.runAfterCommit(() -> balanceCache.put(uuid, current));
+                return false;
             }
-            return null;
         });
     }
 
     public long getBalance(UUID uuid) {
-        return db.execute(conn -> queryBalance(conn, uuid));
+        return balanceCache.computeIfAbsent(uuid, id -> db.execute(conn -> queryBalance(conn, id)));
     }
 
     public long deposit(UUID uuid, String name, long amount, String reason) {
         if (amount <= 0) {
             throw new IllegalArgumentException("Deposit amount must be positive");
         }
-        return db.executeInTransaction(conn -> {
-            long now = Instant.now().getEpochSecond();
-            ensureAccountInTx(conn, uuid, name, now);
-            long current = queryBalance(conn, uuid);
-            long updated = Math.addExact(current, amount);
-            updateBalance(conn, uuid, name, updated, now);
-            insertLedger(conn, uuid, amount, updated, reason, now);
-            return updated;
-        });
+        return db.executeInTransaction(conn -> depositInTx(conn, uuid, name, amount, reason));
+    }
+
+    public long depositInTx(Connection conn, UUID uuid, String name, long amount, String reason) throws SQLException {
+        if (amount <= 0) {
+            throw new IllegalArgumentException("Deposit amount must be positive");
+        }
+        long now = Instant.now().getEpochSecond();
+        ensureAccountInTx(conn, uuid, name, now);
+        long current = queryBalance(conn, uuid);
+        long updated = Math.addExact(current, amount);
+        updateBalance(conn, uuid, name, updated, now);
+        insertLedger(conn, uuid, amount, updated, reason, now);
+        return updated;
     }
 
     public boolean withdraw(UUID uuid, String name, long amount, String reason) {
         if (amount <= 0) {
             throw new IllegalArgumentException("Withdraw amount must be positive");
         }
-        return db.executeInTransaction(conn -> {
-            long now = Instant.now().getEpochSecond();
-            ensureAccountInTx(conn, uuid, name, now);
-            long current = queryBalance(conn, uuid);
-            if (current < amount) {
-                return false;
-            }
-            long updated = current - amount;
-            updateBalance(conn, uuid, name, updated, now);
-            insertLedger(conn, uuid, -amount, updated, reason, now);
-            return true;
-        });
+        return db.executeInTransaction(conn -> withdrawInTx(conn, uuid, name, amount, reason));
+    }
+
+    public boolean withdrawInTx(Connection conn, UUID uuid, String name, long amount, String reason) throws SQLException {
+        if (amount <= 0) {
+            throw new IllegalArgumentException("Withdraw amount must be positive");
+        }
+        long now = Instant.now().getEpochSecond();
+        ensureAccountInTx(conn, uuid, name, now);
+        long current = queryBalance(conn, uuid);
+        if (current < amount) {
+            return false;
+        }
+        long updated = current - amount;
+        updateBalance(conn, uuid, name, updated, now);
+        insertLedger(conn, uuid, -amount, updated, reason, now);
+        return true;
     }
 
     public void setBalance(UUID uuid, String name, long newBalance, String reason) {
@@ -109,26 +130,35 @@ public class EconomyService {
         if (amount <= 0 || fromUuid.equals(toUuid)) {
             return false;
         }
-        return db.executeInTransaction(conn -> {
-            long now = Instant.now().getEpochSecond();
-            ensureAccountInTx(conn, fromUuid, fromName, now);
-            ensureAccountInTx(conn, toUuid, toName, now);
+        return db.executeInTransaction(conn -> transferInTx(conn, fromUuid, fromName, toUuid, toName, amount));
+    }
 
-            long fromBalance = queryBalance(conn, fromUuid);
-            if (fromBalance < amount) {
-                return false;
-            }
-            long toBalance = queryBalance(conn, toUuid);
-            long newFrom = fromBalance - amount;
-            long newTo = Math.addExact(toBalance, amount);
+    public boolean transferInTx(Connection conn, UUID fromUuid, String fromName, UUID toUuid, String toName, long amount) throws SQLException {
+        return transferInTx(conn, fromUuid, fromName, toUuid, toName, amount, "PAY");
+    }
 
-            updateBalance(conn, fromUuid, fromName, newFrom, now);
-            updateBalance(conn, toUuid, toName, newTo, now);
+    public boolean transferInTx(Connection conn, UUID fromUuid, String fromName, UUID toUuid, String toName, long amount, String reasonPrefix) throws SQLException {
+        if (amount <= 0 || fromUuid.equals(toUuid)) {
+            return false;
+        }
+        long now = Instant.now().getEpochSecond();
+        ensureAccountInTx(conn, fromUuid, fromName, now);
+        ensureAccountInTx(conn, toUuid, toName, now);
 
-            insertLedger(conn, fromUuid, -amount, newFrom, "PAY_TO:" + toName, now);
-            insertLedger(conn, toUuid, amount, newTo, "PAY_FROM:" + fromName, now);
-            return true;
-        });
+        long fromBalance = queryBalance(conn, fromUuid);
+        if (fromBalance < amount) {
+            return false;
+        }
+        long toBalance = queryBalance(conn, toUuid);
+        long newFrom = fromBalance - amount;
+        long newTo = Math.addExact(toBalance, amount);
+
+        updateBalance(conn, fromUuid, fromName, newFrom, now);
+        updateBalance(conn, toUuid, toName, newTo, now);
+
+        insertLedger(conn, fromUuid, -amount, newFrom, reasonPrefix + "_TO:" + toName, now);
+        insertLedger(conn, toUuid, amount, newTo, reasonPrefix + "_FROM:" + fromName, now);
+        return true;
     }
 
     public List<BalanceEntry> getTopBalances(int limit) {
@@ -166,7 +196,7 @@ public class EconomyService {
             try (PreparedStatement ps = conn.prepareStatement(
                     "INSERT INTO accounts (uuid, name, balance, updated_at) VALUES (?, ?, ?, ?)")) {
                 ps.setString(1, uuid.toString());
-                ps.setString(2, name);
+                ps.setString(2, (name != null && !name.isEmpty()) ? name : "Player");
                 ps.setLong(3, starter);
                 ps.setLong(4, now);
                 ps.executeUpdate();
@@ -174,6 +204,7 @@ public class EconomyService {
             if (starter > 0) {
                 insertLedger(conn, uuid, starter, starter, "STARTER_GRANT", now);
             }
+            db.runAfterCommit(() -> balanceCache.put(uuid, starter));
         }
     }
 
@@ -187,6 +218,17 @@ public class EconomyService {
     }
 
     private void updateBalance(Connection conn, UUID uuid, String name, long balance, long now) throws SQLException {
+        if (name == null || name.isEmpty()) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE accounts SET balance = ?, updated_at = ? WHERE uuid = ?")) {
+                ps.setLong(1, balance);
+                ps.setLong(2, now);
+                ps.setString(3, uuid.toString());
+                ps.executeUpdate();
+            }
+            db.runAfterCommit(() -> balanceCache.put(uuid, balance));
+            return;
+        }
         try (PreparedStatement ps = conn.prepareStatement(
                 "UPDATE accounts SET name = ?, balance = ?, updated_at = ? WHERE uuid = ?")) {
             ps.setString(1, name);
@@ -195,6 +237,7 @@ public class EconomyService {
             ps.setString(4, uuid.toString());
             ps.executeUpdate();
         }
+        db.runAfterCommit(() -> balanceCache.put(uuid, balance));
     }
 
     private void insertLedger(Connection conn, UUID uuid, long delta, long balanceAfter, String reason, long now) throws SQLException {

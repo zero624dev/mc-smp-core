@@ -68,8 +68,30 @@ public final class CustomEnchantToggleService {
             } else {
                 disabled.add(type.key());
             }
-            persist(uuid, type.key(), !enabled);
         }
+        if (db == null) return;
+        db.executeInTransaction(conn -> {
+            if (enabled) {
+                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM custom_enchant_toggles WHERE uuid = ?")) {
+                    ps.setString(1, uuid.toString());
+                    ps.executeUpdate();
+                }
+            } else {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        INSERT INTO custom_enchant_toggles (uuid, enchant_key, disabled)
+                        VALUES (?, ?, 1)
+                        ON CONFLICT(uuid, enchant_key) DO UPDATE SET disabled = 1
+                        """)) {
+                    for (CustomEnchantType type : CustomEnchantType.values()) {
+                        ps.setString(1, uuid.toString());
+                        ps.setString(2, type.key());
+                        ps.addBatch();
+                    }
+                    ps.executeBatch();
+                }
+            }
+            return null;
+        });
     }
 
     private static void persist(UUID uuid, String key, boolean isDisabled) {

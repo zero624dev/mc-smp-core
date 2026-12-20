@@ -2,8 +2,10 @@ package com.zero624.smpcore.enchant;
 
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
+import com.zero624.smpcore.menu.MainMenuGui;
 import com.zero624.smpcore.util.GuiReturnRegistry;
 import com.zero624.smpcore.util.SoundHelper;
+import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
 import eu.pb4.sgui.api.gui.SimpleGui;
 import net.minecraft.ChatFormatting;
@@ -14,7 +16,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.SimpleContainer;
-import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
@@ -167,6 +169,8 @@ public class EnchantShopGui extends SimpleGui {
             VanillaUpgradeDef.specialBook(Enchantments.WIND_BURST, "돌풍 (Wind Burst)", Items.WIND_CHARGE, 3, "minecraft:wind_burst")
     );
 
+    private enum AttemptOutcome { NONE, SUCCESS, FAIL }
+
     private final EconomyService economy;
     private final SmpConfig config;
     private final SimpleContainer targetContainer;
@@ -174,30 +178,102 @@ public class EnchantShopGui extends SimpleGui {
     private boolean customTab = false;
     private int page = 0;
     private boolean refreshing = false;
+    private boolean titleInitialized = false;
+    private long cachedBalance = 0L;
+    private AttemptOutcome lastOutcome = AttemptOutcome.NONE;
+    private String lastOutcomeLabel = "";
+    private int consecutiveFails = 0;
+    private long consecutiveFailCost = 0L;
+    private int tickCounter = 0;
 
     public EnchantShopGui(ServerPlayer player, EconomyService economy, SmpConfig config) {
         super(MenuType.GENERIC_9x6, player, false);
         this.economy = economy;
         this.config = config;
+        this.cachedBalance = economy.getBalance(player.getUUID());
         this.targetContainer = new SimpleContainer(1) {
+            @Override
+            public int getMaxStackSize() {
+                return 1;
+            }
+
             @Override
             public void setChanged() {
                 super.setChanged();
                 if (!refreshing) {
+                    sanitizeTargetItem();
                     page = 0;
-                    refreshUi();
+                    lastOutcome = AttemptOutcome.NONE;
+                    lastOutcomeLabel = "";
+                    consecutiveFails = 0;
+                    consecutiveFailCost = 0L;
+                    refreshUi(false);
                 }
             }
         };
         this.returnCallback = () -> GuiReturnRegistry.returnContainerToPlayer(player, targetContainer);
+        refreshUi(true);
+    }
+
+    private void sanitizeTargetItem() {
+        if (player.isCreative() || player.isSpectator()) return;
+        ItemStack stack = targetContainer.getItem(0);
+        if (!stack.isEmpty() && EnchantSecurityHelper.sanitizeStackInPlace(stack)) {
+            EnchantSecurityHelper.notifyStripped(player);
+        }
+    }
+
+    private static boolean isNormalClick(ClickType type) {
+        return type == ClickType.MOUSE_LEFT
+                || type == ClickType.MOUSE_RIGHT
+                || type == ClickType.MOUSE_LEFT_SHIFT
+                || type == ClickType.MOUSE_RIGHT_SHIFT;
+    }
+
+    @Override
+    public boolean stillValid() {
+        return player.isAlive() && !player.isRemoved();
+    }
+
+    @Override
+    public boolean canSpectatorsClick() {
+        return false;
+    }
+
+    @Override
+    public boolean onAnyClick(int index, ClickType type, ContainerInput action) {
+        if (!player.isAlive() || player.isRemoved()) {
+            return false;
+        }
+        return super.onAnyClick(index, type, action);
+    }
+
+    @Override
+    public void onOpen() {
         GuiReturnRegistry.track(player.getUUID(), returnCallback);
-        refreshUi();
+    }
+
+    @Override
+    public void onTick() {
+        tickCounter++;
+        if (tickCounter % 60 == 0) {
+            updateBalanceSlot();
+        }
+    }
+
+    private void cleanupOnClose() {
+        GuiReturnRegistry.untrack(player.getUUID(), returnCallback);
+        returnCallback.run();
+    }
+
+    @Override
+    public void onManualClose() {
+        cleanupOnClose();
     }
 
     @Override
     public void onRemoved() {
-        GuiReturnRegistry.untrack(player.getUUID(), returnCallback);
-        returnCallback.run();
+        cleanupOnClose();
     }
 
     private ItemStack getTargetItem() {
@@ -205,17 +281,51 @@ public class EnchantShopGui extends SimpleGui {
     }
 
     private void refreshUi() {
+        refreshUi(false);
+    }
+
+    private void refreshUi(boolean updateTitle) {
         refreshing = true;
         try {
-            refreshUiInternal();
+            refreshUiInternal(updateTitle);
         } finally {
             refreshing = false;
         }
     }
 
-    private void refreshUiInternal() {
-        this.setTitle(Component.literal("인챈트 강화소 " + (customTab ? "[커스텀 인챈트]" : "[계급별 바닐라 강화]"))
-                .withStyle(ChatFormatting.DARK_PURPLE, ChatFormatting.BOLD));
+    private void updateBalanceSlot() {
+        cachedBalance = economy.getBalance(player.getUUID());
+        double baseCursePct = config.enchantCurseChance * 100.0;
+        double mendingCursePct = baseCursePct * 2.0;
+        this.setSlot(7, new GuiElementBuilder(Items.GOLD_INGOT)
+                .setName(Component.literal("보유 재화: " + config.formatMoney(cachedBalance))
+                        .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
+                .addLoreLine(Component.literal("실패 시 장비는 파괴되지 않습니다!").withStyle(ChatFormatting.GREEN))
+                .addLoreLine(Component.literal(String.format("저주 확률: 일반 %.2f%% / 수선 %.2f%%", baseCursePct, mendingCursePct))
+                        .withStyle(ChatFormatting.RED)));
+    }
+
+    private void updateLastResultSlot() {
+        if (lastOutcome == AttemptOutcome.NONE) return;
+        if (lastOutcome == AttemptOutcome.SUCCESS) {
+            this.setSlot(6, new GuiElementBuilder(Items.DYE.lime())
+                    .glow()
+                    .setName(Component.literal("✔ 최근 결과: 강화 성공!").withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
+                    .addLoreLine(Component.literal(lastOutcomeLabel).withStyle(ChatFormatting.WHITE)));
+        } else {
+            GuiElementBuilder failIcon = new GuiElementBuilder(Items.DYE.red())
+                    .setName(Component.literal("✘ 최근 결과: 강화 실패 (연속 " + consecutiveFails + "회)")
+                            .withStyle(ChatFormatting.RED, ChatFormatting.BOLD))
+                    .addLoreLine(Component.literal("대상: " + lastOutcomeLabel).withStyle(ChatFormatting.GRAY))
+                    .addLoreLine(Component.literal("연속 실패 소모 비용: -" + config.formatMoney(consecutiveFailCost))
+                            .withStyle(ChatFormatting.YELLOW))
+                    .addLoreLine(Component.literal("장비는 안전하게 보존되었습니다.").withStyle(ChatFormatting.GREEN));
+            this.setSlot(6, failIcon);
+        }
+    }
+
+    private void refreshUiInternal(boolean updateTitle) {
+        sanitizeTargetItem();
 
         for (int i = 0; i < 54; i++) {
             if (i == 4) continue;
@@ -235,15 +345,16 @@ public class EnchantShopGui extends SimpleGui {
         // Tabs
         GuiElementBuilder tabVanilla = new GuiElementBuilder(Items.ANVIL)
                 .setName(Component.literal((!customTab ? "▶ " : "") + "바닐라 인챈트 강화 (41종)")
-                        .withStyle(ChatFormatting.AQUA, !customTab ? ChatFormatting.BOLD : ChatFormatting.RESET))
+                        .withStyle(style -> style.withColor(ChatFormatting.AQUA).withBold(!customTab).withItalic(false)))
                 .addLoreLine(Component.literal("일반 / 희귀 / 영웅 / 전설 / 특수 5계급").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("※ 영혼 가속·신속한 잠행·돌풍은 [특수 강화서] 1권 소모 (100%)").withStyle(ChatFormatting.YELLOW))
-                .setCallback(() -> {
+                .setCallback(type -> {
+                    if (!isNormalClick(type)) return;
                     if (customTab) {
                         customTab = false;
                         page = 0;
                         SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                        refreshUi();
+                        refreshUi(true);
                     }
                 });
         if (!customTab) tabVanilla.glow();
@@ -251,14 +362,15 @@ public class EnchantShopGui extends SimpleGui {
 
         GuiElementBuilder tabCustom = new GuiElementBuilder(Items.ENCHANTED_BOOK)
                 .setName(Component.literal((customTab ? "▶ " : "") + "커스텀 인챈트 (4종)")
-                        .withStyle(ChatFormatting.LIGHT_PURPLE, customTab ? ChatFormatting.BOLD : ChatFormatting.RESET))
+                        .withStyle(style -> style.withColor(ChatFormatting.LIGHT_PURPLE).withBold(customTab).withItalic(false)))
                 .addLoreLine(Component.literal("3x3 채광, 자동 제련, 자동 재파종, 낚시 행운").withStyle(ChatFormatting.GRAY))
-                .setCallback(() -> {
+                .setCallback(type -> {
+                    if (!isNormalClick(type)) return;
                     if (!customTab) {
                         customTab = true;
                         page = 0;
                         SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                        refreshUi();
+                        refreshUi(true);
                     }
                 });
         if (customTab) tabCustom.glow();
@@ -270,7 +382,9 @@ public class EnchantShopGui extends SimpleGui {
                         .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("클릭 또는 Shift+클릭으로 투입/회수").withStyle(ChatFormatting.GRAY)));
         if (this.getCustomSlot(4) == null) {
-            this.setSlot(4, new Slot(targetContainer, 0, 0, 0, Slot.Section.INPUT));
+            Slot inputSlot = new Slot(targetContainer, 0, 0, 0, Slot.Section.INPUT);
+            inputSlot.index = 4;
+            this.setSlot(4, inputSlot);
         }
         this.setSlot(5, new GuiElementBuilder(Items.STAINED_GLASS_PANE.lime())
                 .setName(Component.literal("◀ 강화할 장비를 왼쪽 슬롯에 넣으세요")
@@ -279,23 +393,39 @@ public class EnchantShopGui extends SimpleGui {
 
         ItemStack held = getTargetItem();
 
-        // Balance info (slot 7)
-        long balance = economy.getBalance(player.getUUID());
-        this.setSlot(7, new GuiElementBuilder(Items.GOLD_INGOT)
-                .setName(Component.literal("보유 재화: " + config.formatMoney(balance))
-                        .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
-                .addLoreLine(Component.literal("실패 시 장비는 파괴되지 않습니다!").withStyle(ChatFormatting.GREEN))
-                .addLoreLine(Component.literal("저주 확률: 일반 0.05% / 수선 0.1%").withStyle(ChatFormatting.RED)));
+        // Last enhancement result indicator (slot 6) & Balance info (slot 7)
+        updateBalanceSlot();
+        updateLastResultSlot();
 
         // Close button (slot 8)
         this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
                 .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(() -> this.close()));
+                .setCallback(type -> {
+                    if (isNormalClick(type)) this.close();
+                }));
 
         if (customTab) {
             renderCustomEnchants(held);
         } else {
             renderVanillaUpgrades(held);
+        }
+
+        // Back to Main Menu (slot 45)
+        this.setSlot(45, new GuiElementBuilder(Items.COMPASS)
+                .setName(Component.literal("◀ 통합 메뉴로 돌아가기").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+                .addLoreLine(Component.literal("/menu 메인 허브로 이동").withStyle(ChatFormatting.GRAY))
+                .setCallback(type -> {
+                    if (!isNormalClick(type)) return;
+                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
+                    cleanupOnClose();
+                    MainMenuGui.openFor(player);
+                }));
+
+        // Update title AFTER populating slots so forceUpdateAll sends fresh slots without 1-tick flash
+        if (updateTitle || !titleInitialized) {
+            titleInitialized = true;
+            this.setTitle(Component.literal("인챈트 강화소 " + (customTab ? "[커스텀 인챈트]" : "[계급별 바닐라 강화]"))
+                    .withStyle(ChatFormatting.DARK_PURPLE, ChatFormatting.BOLD));
         }
     }
 
@@ -307,13 +437,16 @@ public class EnchantShopGui extends SimpleGui {
             boolean alreadyHas = CustomEnchantHelper.hasEnchant(held, type);
             boolean compatible = type.canApplyTo(held);
 
+            boolean canAfford = cachedBalance >= type.cost();
             GuiElementBuilder el = new GuiElementBuilder(type.icon())
                     .setName(Component.literal("✦ " + type.displayName())
                             .withStyle(type.color(), ChatFormatting.BOLD))
                     .addLoreLine(Component.literal(type.description()).withStyle(ChatFormatting.GRAY))
                     .addLoreLine(Component.literal("적용 가능: " + type.requiredToolLabel()).withStyle(ChatFormatting.AQUA))
                     .addLoreLine(Component.empty())
-                    .addLoreLine(Component.literal("비용: " + config.formatMoney(type.cost())).withStyle(ChatFormatting.YELLOW))
+                    .addLoreLine(Component.literal("비용: " + config.formatMoney(type.cost())
+                            + (canAfford || alreadyHas ? "" : " (잔액 부족)"))
+                            .withStyle(canAfford || alreadyHas ? ChatFormatting.YELLOW : ChatFormatting.RED))
                     .addLoreLine(Component.literal(String.format("성공 확률: %.0f%% (실패 시 장비 보존)", type.successRate() * 100))
                             .withStyle(ChatFormatting.GREEN));
 
@@ -324,7 +457,9 @@ public class EnchantShopGui extends SimpleGui {
                 el.addLoreLine(Component.literal("✘ 현재 슬롯의 장비에는 적용 불가").withStyle(ChatFormatting.RED));
             } else {
                 el.addLoreLine(Component.literal("▶ 클릭하여 강화 시도").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD));
-                el.setCallback(() -> tryApplyCustomEnchant(type));
+                el.setCallback(click -> {
+                    if (isNormalClick(click)) tryApplyCustomEnchant(type);
+                });
             }
 
             this.setSlot(slots[i], el);
@@ -349,12 +484,20 @@ public class EnchantShopGui extends SimpleGui {
 
         if (RANDOM.nextDouble() <= type.successRate()) {
             CustomEnchantHelper.applyEnchant(held, type);
+            lastOutcome = AttemptOutcome.SUCCESS;
+            lastOutcomeLabel = "✦ " + type.displayName();
+            consecutiveFails = 0;
+            consecutiveFailCost = 0L;
             SoundHelper.play(player, SoundEvents.PLAYER_LEVELUP, 0.8f, 1.2f);
             player.sendSystemMessage(Component.literal("[강화소] ")
                     .withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD)
                     .append(Component.literal("강화 성공! ").withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
                     .append(Component.literal(type.displayName() + " 인챈트가 부여되었습니다!").withStyle(ChatFormatting.WHITE)));
         } else {
+            lastOutcome = AttemptOutcome.FAIL;
+            lastOutcomeLabel = "✦ " + type.displayName();
+            consecutiveFails++;
+            consecutiveFailCost += type.cost();
             SoundHelper.play(player, SoundEvents.ANVIL_LAND, 0.6f, 0.7f);
             player.sendSystemMessage(Component.literal("[강화소] ")
                     .withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD)
@@ -427,8 +570,10 @@ public class EnchantShopGui extends SimpleGui {
                 if (isOvercap) {
                     el.addLoreLine(Component.literal("★ 초월 강화 구간!").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
                 }
+                boolean canAfford = cachedBalance >= cost;
                 el.addLoreLine(Component.literal("다음 단계: Lv." + nextLevel).withStyle(ChatFormatting.YELLOW));
-                el.addLoreLine(Component.literal("비용: " + config.formatMoney(cost)).withStyle(ChatFormatting.YELLOW));
+                el.addLoreLine(Component.literal("비용: " + config.formatMoney(cost) + (canAfford ? "" : " (잔액 부족)"))
+                        .withStyle(canAfford ? ChatFormatting.YELLOW : ChatFormatting.RED));
                 el.addLoreLine(Component.literal(String.format("성공 확률: %.0f%% (실패 시 장비 보존)", rate * 100))
                         .withStyle(ChatFormatting.GREEN));
                 if (def.curseMultiplier() > 1.0) {
@@ -441,7 +586,9 @@ public class EnchantShopGui extends SimpleGui {
                             .withStyle(ownedBooks > 0 ? ChatFormatting.LIGHT_PURPLE : ChatFormatting.RED));
                 }
                 el.addLoreLine(Component.literal("▶ 클릭하여 강화 시도").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD));
-                el.setCallback(() -> tryVanillaUpgrade(def, holder, currentLevel, nextLevel, cost, rate));
+                el.setCallback(click -> {
+                    if (isNormalClick(click)) tryVanillaUpgrade(def, holder, currentLevel, nextLevel, cost, rate);
+                });
             }
 
             this.setSlot(9 + (idx - start), el);
@@ -494,6 +641,7 @@ public class EnchantShopGui extends SimpleGui {
             long cost,
             double rate
     ) {
+        sanitizeTargetItem();
         ItemStack held = getTargetItem();
         if (held.isEmpty() || !holder.value().canEnchant(held)) {
             refreshUi();
@@ -535,6 +683,10 @@ public class EnchantShopGui extends SimpleGui {
         if (RANDOM.nextDouble() <= rate) {
             EnchantmentHelper.updateEnchantments(held, mutable -> mutable.set(holder, nextLevel));
             EnchantSecurityHelper.approveVanillaEnchant(held, holder, nextLevel);
+            lastOutcome = AttemptOutcome.SUCCESS;
+            lastOutcomeLabel = "[" + def.tier().label + "] " + def.name() + " Lv." + nextLevel;
+            consecutiveFails = 0;
+            consecutiveFailCost = 0L;
             SoundHelper.play(player, SoundEvents.ENCHANTMENT_TABLE_USE, 0.9f, 1.15f);
             player.sendSystemMessage(Component.literal("[강화소] ")
                     .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
@@ -544,12 +696,18 @@ public class EnchantShopGui extends SimpleGui {
 
             // Broadcast server-wide announcement when an overcap (transcendent) enchant succeeds
             if (nextLevel > def.vanillaMax() && player.level().getServer() != null) {
+                String oddsText = rate >= 1.0
+                        ? "님이 [특수 강화서]로 "
+                        : String.format("님이 %.0f%% 확률을 뚫고 ", rate * 100.0);
                 player.level().getServer().getPlayerList().broadcastSystemMessage(
                         Component.literal("★ [초월 강화 성공!] ")
                                 .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
                                 .append(Component.literal(player.getName().getString())
                                         .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
-                                .append(Component.literal(String.format("님이 %.0f%% 확률을 뚫고 ", rate * 100.0))
+                                .append(Component.literal(oddsText)
+                                        .withStyle(ChatFormatting.WHITE))
+                                .append(held.copy().getDisplayName())
+                                .append(Component.literal("에 ")
                                         .withStyle(ChatFormatting.WHITE))
                                 .append(Component.literal("[" + def.tier().label + "] " + def.name() + " Lv." + nextLevel)
                                         .withStyle(def.tier().color, ChatFormatting.BOLD))
@@ -559,12 +717,23 @@ public class EnchantShopGui extends SimpleGui {
                 );
             }
         } else {
+            lastOutcome = AttemptOutcome.FAIL;
+            lastOutcomeLabel = "[" + def.tier().label + "] " + def.name() + " Lv." + nextLevel;
+            consecutiveFails++;
+            consecutiveFailCost += cost;
             SoundHelper.play(player, SoundEvents.ANVIL_LAND, 0.6f, 0.7f);
-            player.sendSystemMessage(Component.literal("[강화소] ")
-                    .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
-                    .append(Component.literal("강화 실패... ").withStyle(ChatFormatting.RED))
-                    .append(Component.literal("장비는 안전하게 보존되었습니다. (-" + config.formatMoney(cost) + ")")
-                            .withStyle(ChatFormatting.GRAY)));
+            if (rate <= 0.10) {
+                // Avoid flooding chat during rapid low-odds/overcap attempts; GUI slot 6 also tracks full streak
+                player.sendOverlayMessage(Component.literal("[강화소] 강화 실패 (연속 " + consecutiveFails
+                        + "회 | -" + config.formatMoney(cost) + ") — 장비 보존")
+                        .withStyle(ChatFormatting.RED));
+            } else {
+                player.sendSystemMessage(Component.literal("[강화소] ")
+                        .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
+                        .append(Component.literal("강화 실패... ").withStyle(ChatFormatting.RED))
+                        .append(Component.literal("장비는 안전하게 보존되었습니다. (-" + config.formatMoney(cost) + ")")
+                                .withStyle(ChatFormatting.GRAY)));
+            }
         }
         tryRollCurse(held, def.curseMultiplier());
         refreshUi();
@@ -608,7 +777,10 @@ public class EnchantShopGui extends SimpleGui {
                                     .withStyle(ChatFormatting.RED))
                             .append(Component.literal(player.getName().getString())
                                     .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
-                            .append(Component.literal("님의 장비에 ")
+                            .append(Component.literal("님의 ")
+                                    .withStyle(ChatFormatting.RED))
+                            .append(held.copy().getDisplayName())
+                            .append(Component.literal("에 ")
                                     .withStyle(ChatFormatting.RED))
                             .append(Component.literal("[" + curseName + "]")
                                     .withStyle(ChatFormatting.DARK_RED, ChatFormatting.BOLD))

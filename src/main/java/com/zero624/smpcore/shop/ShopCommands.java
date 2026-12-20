@@ -67,7 +67,7 @@ public final class ShopCommands {
                                     .withStyle(ChatFormatting.AQUA), false);
                             for (ShopItemDef def : specs) {
                                 long price = shop.getEffectivePrice(def);
-                                ctx.getSource().sendSuccess(() -> Component.literal("★ 특산물(1.5배): ")
+                                ctx.getSource().sendSuccess(() -> Component.literal(String.format("★ 특산물(%.1f배): ", config.specialtyMultiplier))
                                         .withStyle(ChatFormatting.GOLD)
                                         .append(Component.literal(def.displayName() + " ").withStyle(ChatFormatting.WHITE))
                                         .append(Component.literal(config.formatMoney(price)).withStyle(ChatFormatting.YELLOW)),

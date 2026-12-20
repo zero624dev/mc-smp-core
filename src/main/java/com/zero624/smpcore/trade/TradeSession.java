@@ -1,7 +1,9 @@
 package com.zero624.smpcore.trade;
 
+import com.zero624.smpcore.SmpCoreMod;
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
+import com.zero624.smpcore.item.SpecialItems;
 import com.zero624.smpcore.util.GuiReturnRegistry;
 import com.zero624.smpcore.util.SoundHelper;
 import net.minecraft.ChatFormatting;
@@ -17,6 +19,7 @@ import java.util.UUID;
 
 public class TradeSession {
     public static final int OFFER_SLOTS = 12;
+    public static final long CHANGE_LOCK_MS = 2500L;
 
     private final EconomyService economy;
     private final SmpConfig config;
@@ -33,6 +36,7 @@ public class TradeSession {
     boolean readyA = false;
     boolean readyB = false;
 
+    private long lockedUntilMs = 0L;
     private boolean finished = false;
     private boolean updating = false;
 
@@ -50,9 +54,7 @@ public class TradeSession {
             public void setChanged() {
                 super.setChanged();
                 if (!updating && !finished) {
-                    readyA = false;
-                    readyB = false;
-                    refreshBoth();
+                    onOfferModified();
                 }
             }
         };
@@ -61,19 +63,40 @@ public class TradeSession {
             public void setChanged() {
                 super.setChanged();
                 if (!updating && !finished) {
-                    readyA = false;
-                    readyB = false;
-                    refreshBoth();
+                    onOfferModified();
                 }
             }
         };
     }
 
+    private void onOfferModified() {
+        readyA = false;
+        readyB = false;
+        lockedUntilMs = System.currentTimeMillis() + CHANGE_LOCK_MS;
+        refreshBoth();
+    }
+
+    public boolean isLocked() {
+        return System.currentTimeMillis() < lockedUntilMs;
+    }
+
+    public long getLockSecondsRemaining() {
+        long remMs = lockedUntilMs - System.currentTimeMillis();
+        if (remMs <= 0L) return 0L;
+        return (remMs + 999L) / 1000L;
+    }
+
     public void open() {
+        TradeCommands.markTrading(playerA.getUUID(), playerB.getUUID());
         this.guiA = new TradeGui(playerA, this, true, economy, config);
         this.guiB = new TradeGui(playerB, this, false, economy, config);
-        guiA.open();
-        guiB.open();
+        boolean openA = guiA.open();
+        boolean openB = openA && guiB.open();
+        if (!openA || !openB) {
+            cancel("거래 창을 열지 못해 거래가 취소되었습니다.");
+            guiA.untrackDisconnect();
+            guiB.untrackDisconnect();
+        }
     }
 
     public boolean isSideA(UUID uuid) {
@@ -85,20 +108,47 @@ public class TradeSession {
         ServerPlayer sp = isA ? playerA : playerB;
         long bal = economy.getBalance(sp.getUUID());
         long cur = isA ? goldA : goldB;
-        long next = Math.max(0L, Math.min(bal, cur + delta));
+        long sum = cur + delta;
+        if (delta > 0 && sum < cur) sum = Long.MAX_VALUE;
+        long next = Math.max(0L, Math.min(bal, sum));
+        if (next == cur) {
+            // No actual change: do not reset readiness or lock
+            SoundHelper.play(sp, SoundEvents.VILLAGER_NO, 0.4f, 1.0f);
+            return;
+        }
         if (isA) {
             goldA = next;
         } else {
             goldB = next;
         }
+        SoundHelper.play(sp, SoundEvents.UI_BUTTON_CLICK.value(), 0.4f, delta > 0 ? 1.2f : 0.8f);
         readyA = false;
         readyB = false;
-        SoundHelper.play(sp, SoundEvents.UI_BUTTON_CLICK.value(), 0.4f, delta > 0 ? 1.2f : 0.8f);
-        refreshBoth();
+        lockedUntilMs = System.currentTimeMillis() + CHANGE_LOCK_MS;
+        refreshGoldAndReadyBoth();
+    }
+
+    private void refreshGoldAndReadyBoth() {
+        if (finished) return;
+        updating = true;
+        try {
+            if (guiA != null) guiA.refreshGoldAndReadyOnly();
+            if (guiB != null) guiB.refreshGoldAndReadyOnly();
+        } finally {
+            updating = false;
+        }
     }
 
     public void toggleReady(boolean isA) {
         if (finished) return;
+        ServerPlayer sp = isA ? playerA : playerB;
+        boolean curReady = isA ? readyA : readyB;
+        if (!curReady && isLocked()) {
+            SoundHelper.play(sp, SoundEvents.VILLAGER_NO, 0.5f, 1.0f);
+            sp.sendOverlayMessage(Component.literal("[거래] 제안 변경 직후 " + getLockSecondsRemaining() + "초간 확정할 수 없습니다.")
+                    .withStyle(ChatFormatting.YELLOW));
+            return;
+        }
         if (isA) {
             readyA = !readyA;
             SoundHelper.play(playerA, SoundEvents.UI_BUTTON_CLICK.value(), 0.6f, readyA ? 1.3f : 0.8f);
@@ -117,35 +167,63 @@ public class TradeSession {
     private void completeTrade() {
         if (finished) return;
 
-        // Validate gold balances before swapping anything
-        if (goldA > 0 && economy.getBalance(playerA.getUUID()) < goldA) {
-            readyA = false;
-            readyB = false;
-            playerA.sendSystemMessage(Component.literal("[거래] 골드 잔액이 부족합니다.").withStyle(ChatFormatting.RED));
-            playerB.sendSystemMessage(Component.literal("[거래] 상대방의 골드 잔액이 부족합니다.").withStyle(ChatFormatting.RED));
-            refreshBoth();
+        // Verify both players are still alive and connected
+        if (!playerA.isAlive() || playerA.isRemoved() || !playerB.isAlive() || playerB.isRemoved()) {
+            cancel("참여자 상태가 변경되어 거래가 취소되었습니다.");
             return;
         }
-        if (goldB > 0 && economy.getBalance(playerB.getUUID()) < goldB) {
-            readyA = false;
-            readyB = false;
-            playerB.sendSystemMessage(Component.literal("[거래] 골드 잔액이 부족합니다.").withStyle(ChatFormatting.RED));
-            playerA.sendSystemMessage(Component.literal("[거래] 상대방의 골드 잔액이 부족합니다.").withStyle(ChatFormatting.RED));
-            refreshBoth();
-            return;
+
+        // Validate and execute net gold transfer atomically inside a single transaction
+        long netFromA = goldA - goldB;
+        if (netFromA != 0L) {
+            boolean ok;
+            boolean overflow = false;
+            try {
+                ok = SmpCoreMod.getDatabase().executeInTransaction(conn -> {
+                    if (netFromA > 0L) {
+                        return economy.transferInTx(
+                                conn,
+                                playerA.getUUID(), playerA.getName().getString(),
+                                playerB.getUUID(), playerB.getName().getString(),
+                                netFromA, "TRADE"
+                        );
+                    } else {
+                        return economy.transferInTx(
+                                conn,
+                                playerB.getUUID(), playerB.getName().getString(),
+                                playerA.getUUID(), playerA.getName().getString(),
+                                -netFromA, "TRADE"
+                        );
+                    }
+                });
+            } catch (ArithmeticException e) {
+                ok = false;
+                overflow = true;
+            } catch (RuntimeException e) {
+                ok = false;
+            }
+            if (!ok) {
+                readyA = false;
+                readyB = false;
+                if (overflow) {
+                    Component msg = Component.literal("[거래] 수령자 계좌 잔액 한도 초과로 거래가 보류되었습니다.").withStyle(ChatFormatting.RED);
+                    playerA.sendSystemMessage(msg);
+                    playerB.sendSystemMessage(msg);
+                } else {
+                    ServerPlayer lacking = netFromA > 0L ? playerA : playerB;
+                    ServerPlayer other = netFromA > 0L ? playerB : playerA;
+                    lacking.sendSystemMessage(Component.literal("[거래] 골드 잔액이 부족하거나 송금에 실패했습니다.").withStyle(ChatFormatting.RED));
+                    other.sendSystemMessage(Component.literal("[거래] 상대방의 골드 잔액이 부족하여 거래가 보류되었습니다.").withStyle(ChatFormatting.RED));
+                }
+                refreshBoth();
+                return;
+            }
         }
 
         finished = true;
-
-        // Transfer gold atomically
-        if (goldA > 0) {
-            economy.transfer(playerA.getUUID(), playerA.getName().getString(),
-                    playerB.getUUID(), playerB.getName().getString(), goldA);
-        }
-        if (goldB > 0) {
-            economy.transfer(playerB.getUUID(), playerB.getName().getString(),
-                    playerA.getUUID(), playerA.getName().getString(), goldB);
-        }
+        TradeCommands.unmarkTrading(playerA.getUUID(), playerB.getUUID());
+        if (guiA != null) guiA.untrackDisconnect();
+        if (guiB != null) guiB.untrackDisconnect();
 
         // Snapshot and clear offered items
         updating = true;
@@ -153,7 +231,7 @@ public class TradeSession {
         List<ItemStack> fromB = drain(containerB);
         updating = false;
 
-        // Give A's items to B and B's items to A
+        // Give A's items to B and B's items to A (with full-inventory warning)
         giveAll(playerB, fromA);
         giveAll(playerA, fromB);
 
@@ -164,12 +242,19 @@ public class TradeSession {
         playerB.sendSystemMessage(Component.literal("[거래] " + playerA.getName().getString() + "님과의 거래가 완료되었습니다!")
                 .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD));
 
-        closeBothSafely();
+        closeBothSafely(null);
     }
 
     public void cancel(String reason) {
+        cancel(reason, null);
+    }
+
+    public void cancel(String reason, TradeGui alreadyClosingGui) {
         if (finished) return;
         finished = true;
+        TradeCommands.unmarkTrading(playerA.getUUID(), playerB.getUUID());
+        if (guiA != null) guiA.untrackDisconnect();
+        if (guiB != null) guiB.untrackDisconnect();
 
         updating = true;
         GuiReturnRegistry.returnContainerToPlayer(playerA, containerA);
@@ -180,7 +265,7 @@ public class TradeSession {
         playerA.sendSystemMessage(msg);
         playerB.sendSystemMessage(msg);
 
-        closeBothSafely();
+        closeBothSafely(alreadyClosingGui);
     }
 
     public boolean isFinished() {
@@ -198,9 +283,9 @@ public class TradeSession {
         }
     }
 
-    private void closeBothSafely() {
-        if (guiA != null && guiA.isOpen()) guiA.close();
-        if (guiB != null && guiB.isOpen()) guiB.close();
+    private void closeBothSafely(TradeGui exclude) {
+        if (guiA != null && guiA != exclude && guiA.isOpen()) guiA.close();
+        if (guiB != null && guiB != exclude && guiB.isOpen()) guiB.close();
     }
 
     private List<ItemStack> drain(SimpleContainer c) {
@@ -214,11 +299,7 @@ public class TradeSession {
 
     private void giveAll(ServerPlayer target, List<ItemStack> stacks) {
         for (ItemStack s : stacks) {
-            if (!target.getInventory().add(s)) {
-                target.level().addFreshEntity(new net.minecraft.world.entity.item.ItemEntity(
-                        target.level(), target.getX(), target.getY() + 0.5, target.getZ(), s
-                ));
-            }
+            SpecialItems.giveOrDrop(target, s);
         }
     }
 }

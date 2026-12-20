@@ -25,10 +25,16 @@ public final class EconomyCommands {
 
     public static List<NetWorthEntry> computeTopNetWorth(EconomyService economy, StockService stocks, int limit) {
         Map<UUID, Long> portfolios = (stocks != null) ? stocks.getAllPortfolioValues() : Map.of();
-        return economy.getTopBalances(1000).stream()
+        return economy.getTopBalances(10000).stream()
                 .map(e -> {
                     long stockVal = portfolios.getOrDefault(e.uuid(), 0L);
-                    return new NetWorthEntry(e.uuid(), e.name(), e.balance(), stockVal, e.balance() + stockVal);
+                    long total;
+                    try {
+                        total = Math.addExact(e.balance(), stockVal);
+                    } catch (ArithmeticException ex) {
+                        total = Long.MAX_VALUE;
+                    }
+                    return new NetWorthEntry(e.uuid(), e.name(), e.balance(), stockVal, total);
                 })
                 .sorted(Comparator.comparingLong(NetWorthEntry::total).reversed())
                 .limit(limit)
@@ -61,7 +67,20 @@ public final class EconomyCommands {
                                     return 1;
                                 }))
         );
-        dispatcher.register(Commands.literal("bal").redirect(moneyNode));
+        dispatcher.register(
+                Commands.literal("bal")
+                        .executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayerOrException();
+                            long bal = economy.getBalance(player.getUUID());
+                            ctx.getSource().sendSuccess(() -> Component.literal("[경제] ")
+                                    .withStyle(ChatFormatting.GOLD)
+                                    .append(Component.literal("현재 보유 재화: ").withStyle(ChatFormatting.GRAY))
+                                    .append(Component.literal(config.formatMoney(bal)).withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD)),
+                                    false);
+                            return 1;
+                        })
+                        .redirect(moneyNode)
+        );
 
         // /pay <player> <amount>
         dispatcher.register(

@@ -6,7 +6,14 @@
     "AnvilMenuMixin",
     "GrindstoneMenuMixin",
     "BlockSilkTouchMixin",
-    "ServerPlayerGameModeMixin"
+    "ServerPlayerGameModeMixin",
+    "FishingHookMixin",
+    "CraftingMenuMixin",
+    "MerchantContainerMixin",
+    "MerchantResultSlotMixin",
+    "AnimalLoveMixin",
+    "CartographyTableMenuMixin",
+    "CrafterBlockMixin"
   ],
   "injectors": {
     "defaultRequire": 1

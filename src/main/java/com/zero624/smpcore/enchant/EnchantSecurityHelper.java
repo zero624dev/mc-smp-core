@@ -24,9 +24,17 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class EnchantSecurityHelper {
+    private record ScanState(Inventory inv, int timesChanged, ItemStack carriedRef) {}
+
     private static final String APPROVED_TAG = "smpcore_approved_enchants";
     public static final String SPECIAL_BOOK_TAG = "smpcore_special_book";
     private static final Map<UUID, Long> LAST_NOTIFY_MS = new ConcurrentHashMap<>();
+    private static final Map<UUID, ScanState> SCAN_STATES = new ConcurrentHashMap<>();
+
+    public static void onPlayerDisconnect(UUID uuid) {
+        SCAN_STATES.remove(uuid);
+        LAST_NOTIFY_MS.remove(uuid);
+    }
 
     // Structure-exclusive treasure enchants converted to levelless Special Upgrade Books
     public static final Set<String> TREASURE_WORLD_ENCHANTS = Set.of(
@@ -79,6 +87,13 @@ public final class EnchantSecurityHelper {
             }
         }
         return false;
+    }
+
+    public static boolean isAnySpecialBook(ItemStack stack) {
+        if (stack.isEmpty() || !stack.is(Items.BOOK)) return false;
+        CustomData data = stack.get(DataComponents.CUSTOM_DATA);
+        if (data == null) return false;
+        return !data.copyTag().getStringOr(SPECIAL_BOOK_TAG, "").isEmpty();
     }
 
     private static boolean isSpecialBook(ItemStack stack, String enchantKey) {
@@ -152,36 +167,6 @@ public final class EnchantSecurityHelper {
         return false;
     }
 
-    public static boolean isOnlyTreasureBook(ItemStack stack) {
-        if (!stack.is(Items.ENCHANTED_BOOK)) return false;
-        ItemEnchantments stored = stack.get(DataComponents.STORED_ENCHANTMENTS);
-        if (stored == null || stored.isEmpty()) return false;
-        for (var entry : stored.entrySet()) {
-            if (!isTreasureWorldEnchant(entry.getKey())) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    public static boolean hasOnlyTreasureAdditions(ItemStack before, ItemStack after) {
-        ItemEnchantments beforeEnch = EnchantmentHelper.getEnchantmentsForCrafting(before);
-        ItemEnchantments afterEnch = EnchantmentHelper.getEnchantmentsForCrafting(after);
-        boolean anyAdded = false;
-
-        for (var entry : afterEnch.entrySet()) {
-            int afterLvl = entry.getIntValue();
-            int beforeLvl = beforeEnch.getLevel(entry.getKey());
-            if (afterLvl > beforeLvl) {
-                anyAdded = true;
-                if (!isTreasureWorldEnchant(entry.getKey())) {
-                    return false;
-                }
-            }
-        }
-        return anyAdded;
-    }
-
     public static void tick(MinecraftServer server) {
         if (SmpCoreMod.getConfig() == null || !SmpCoreMod.getConfig().stripUnapprovedWorldEnchants) {
             return;
@@ -197,90 +182,145 @@ public final class EnchantSecurityHelper {
         }
     }
 
-    private static void sanitizeInventory(ServerPlayer player) {
-        Inventory inv = player.getInventory();
-        boolean strippedAny = false;
+    /**
+     * Sanitizes a single ItemStack in-place (strips unapproved vanilla enchantments).
+     * Returns true if any unapproved enchantments were stripped.
+     */
+    public static boolean sanitizeStackInPlace(ItemStack stack) {
+        if (SmpCoreMod.getConfig() == null || !SmpCoreMod.getConfig().stripUnapprovedWorldEnchants) {
+            return false;
+        }
+        if (stack.isEmpty() || stack.is(Items.ENCHANTED_BOOK)) {
+            return false;
+        }
+        ItemEnchantments enchants = stack.get(DataComponents.ENCHANTMENTS);
+        if (enchants == null || enchants.isEmpty()) {
+            return false;
+        }
+        CustomData data = stack.get(DataComponents.CUSTOM_DATA);
+        CompoundTag approved = (data != null)
+                ? data.copyTag().getCompound(APPROVED_TAG).orElseGet(CompoundTag::new)
+                : new CompoundTag();
 
-        for (int i = 0; i < inv.getContainerSize(); i++) {
-            ItemStack stack = inv.getItem(i);
-            if (stack.isEmpty()) continue;
+        boolean needsFix = false;
+        for (var entry : enchants.entrySet()) {
+            if (isTreasureWorldEnchant(entry.getKey())) continue;
+            String key = entry.getKey().unwrapKey().map(k -> k.identifier().toString()).orElse("");
+            int allowed = approved.getIntOr(key, 0);
+            if (entry.getIntValue() > allowed) {
+                needsFix = true;
+                break;
+            }
+        }
+        if (!needsFix) {
+            return false;
+        }
 
-            // 1. Enchanted books: convert soul_speed/swift_sneak/wind_burst into levelless Special Upgrade Books; strip all others
-            if (stack.is(Items.ENCHANTED_BOOK)) {
-                ItemEnchantments stored = stack.get(DataComponents.STORED_ENCHANTMENTS);
-                String foundSpecialKey = null;
-                if (stored != null && !stored.isEmpty()) {
-                    for (var entry : stored.entrySet()) {
-                        String key = entry.getKey().unwrapKey().map(k -> k.identifier().toString()).orElse("");
-                        if (TREASURE_WORLD_ENCHANTS.contains(key)) {
-                            foundSpecialKey = key;
-                            break;
-                        }
-                    }
-                }
-                if (foundSpecialKey != null) {
-                    inv.setItem(i, createSpecialBook(foundSpecialKey, stack.getCount()));
-                    player.sendSystemMessage(Component.literal("[강화소] ")
-                            .withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD)
-                            .append(Component.literal("특수 인챈트 책이 레벨 없는 [특수 강화서]로 변환되었습니다! (/enhance에서 사용)")
-                                    .withStyle(ChatFormatting.YELLOW)));
-                } else {
-                    inv.setItem(i, new ItemStack(Items.BOOK, stack.getCount()));
-                    strippedAny = true;
-                }
+        ItemEnchantments.Mutable mutable = new ItemEnchantments.Mutable(ItemEnchantments.EMPTY);
+        for (var entry : enchants.entrySet()) {
+            if (isTreasureWorldEnchant(entry.getKey())) {
+                mutable.set(entry.getKey(), entry.getIntValue());
                 continue;
             }
+            String key = entry.getKey().unwrapKey().map(k -> k.identifier().toString()).orElse("");
+            int allowed = approved.getIntOr(key, 0);
+            if (allowed > 0) {
+                mutable.set(entry.getKey(), Math.min(entry.getIntValue(), allowed));
+            }
+        }
+        stack.set(DataComponents.ENCHANTMENTS, mutable.toImmutable());
+        return true;
+    }
 
-            // 2. Strip any vanilla enchantments not approved by /enhance (always allow world treasure enchants)
-            ItemEnchantments enchants = stack.get(DataComponents.ENCHANTMENTS);
-            if (enchants != null && !enchants.isEmpty()) {
-                CustomData data = stack.get(DataComponents.CUSTOM_DATA);
-                CompoundTag approved = (data != null)
-                        ? data.copyTag().getCompound(APPROVED_TAG).orElseGet(CompoundTag::new)
-                        : new CompoundTag();
+    private static ItemStack convertOrStripEnchantedBook(ItemStack stack, ServerPlayer player) {
+        ItemEnchantments stored = stack.get(DataComponents.STORED_ENCHANTMENTS);
+        String foundSpecialKey = null;
+        if (stored != null && !stored.isEmpty()) {
+            for (var entry : stored.entrySet()) {
+                String key = entry.getKey().unwrapKey().map(k -> k.identifier().toString()).orElse("");
+                if (TREASURE_WORLD_ENCHANTS.contains(key)) {
+                    foundSpecialKey = key;
+                    break;
+                }
+            }
+        }
+        if (foundSpecialKey != null) {
+            player.sendSystemMessage(Component.literal("[강화소] ")
+                    .withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD)
+                    .append(Component.literal("특수 인챈트 책이 레벨 없는 [특수 강화서]로 변환되었습니다! (/enhance에서 사용)")
+                            .withStyle(ChatFormatting.YELLOW)));
+            return createSpecialBook(foundSpecialKey, stack.getCount());
+        }
+        return new ItemStack(Items.BOOK, stack.getCount());
+    }
 
-                boolean needsFix = false;
-                for (var entry : enchants.entrySet()) {
-                    if (isTreasureWorldEnchant(entry.getKey())) continue;
-                    String key = entry.getKey().unwrapKey().map(k -> k.identifier().toString()).orElse("");
-                    int allowed = approved.getIntOr(key, 0);
-                    if (entry.getIntValue() > allowed) {
-                        needsFix = true;
-                        break;
+    private static void sanitizeInventory(ServerPlayer player) {
+        UUID uuid = player.getUUID();
+        Inventory inv = player.getInventory();
+        int curTimesChanged = inv.getTimesChanged();
+        ItemStack carried = (player.containerMenu != null) ? player.containerMenu.getCarried() : ItemStack.EMPTY;
+
+        ScanState prev = SCAN_STATES.get(uuid);
+        boolean invChanged = (prev == null || prev.inv() != inv || prev.timesChanged() != curTimesChanged);
+        boolean carriedChanged = !carried.isEmpty() && (prev == null || prev.carriedRef() != carried);
+        if (!invChanged && !carriedChanged) {
+            return;
+        }
+
+        boolean strippedAny = false;
+
+        if (invChanged) {
+            for (int i = 0; i < inv.getContainerSize(); i++) {
+                ItemStack stack = inv.getItem(i);
+                if (stack.isEmpty()) continue;
+
+                if (stack.is(Items.ENCHANTED_BOOK)) {
+                    ItemStack replacement = convertOrStripEnchantedBook(stack, player);
+                    inv.setItem(i, replacement);
+                    if (!isAnySpecialBook(replacement)) {
+                        strippedAny = true;
                     }
+                    continue;
                 }
 
-                if (needsFix) {
-                    ItemEnchantments.Mutable mutable = new ItemEnchantments.Mutable(ItemEnchantments.EMPTY);
-                    for (var entry : enchants.entrySet()) {
-                        if (isTreasureWorldEnchant(entry.getKey())) {
-                            mutable.set(entry.getKey(), entry.getIntValue());
-                            continue;
-                        }
-                        String key = entry.getKey().unwrapKey().map(k -> k.identifier().toString()).orElse("");
-                        int allowed = approved.getIntOr(key, 0);
-                        if (allowed > 0) {
-                            mutable.set(entry.getKey(), Math.min(entry.getIntValue(), allowed));
-                        }
-                    }
-                    stack.set(DataComponents.ENCHANTMENTS, mutable.toImmutable());
+                if (sanitizeStackInPlace(stack)) {
                     strippedAny = true;
                 }
             }
         }
 
-        if (strippedAny) {
-            long now = System.currentTimeMillis();
-            long last = LAST_NOTIFY_MS.getOrDefault(player.getUUID(), 0L);
-            if (now - last > 5000L) {
-                LAST_NOTIFY_MS.put(player.getUUID(), now);
-                player.sendSystemMessage(Component.literal("[강화소] ")
-                        .withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD)
-                        .append(Component.literal("자연/드롭 일반 인챈트는 자동 해제됩니다. ")
-                                .withStyle(ChatFormatting.RED))
-                        .append(Component.literal("(영혼 가속·신속한 잠행·돌풍 책은 모루 사용 가능 / 일반 인챈트는 /enhance)")
-                                .withStyle(ChatFormatting.YELLOW)));
+        // Also sanitize any stack currently held on the player's GUI cursor
+        if (carriedChanged && player.containerMenu != null) {
+            if (carried.is(Items.ENCHANTED_BOOK)) {
+                ItemStack replacement = convertOrStripEnchantedBook(carried, player);
+                player.containerMenu.setCarried(replacement);
+                carried = replacement;
+                if (!isAnySpecialBook(replacement)) {
+                    strippedAny = true;
+                }
+            } else if (sanitizeStackInPlace(carried)) {
+                strippedAny = true;
             }
+        }
+
+        SCAN_STATES.put(uuid, new ScanState(inv, inv.getTimesChanged(), carried));
+
+        if (strippedAny) {
+            notifyStripped(player);
+        }
+    }
+
+    public static void notifyStripped(ServerPlayer player) {
+        long now = System.currentTimeMillis();
+        long last = LAST_NOTIFY_MS.getOrDefault(player.getUUID(), 0L);
+        if (now - last > 5000L) {
+            LAST_NOTIFY_MS.put(player.getUUID(), now);
+            player.sendSystemMessage(Component.literal("[강화소] ")
+                    .withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD)
+                    .append(Component.literal("자연/드롭 일반 인챈트는 자동 해제됩니다. ")
+                            .withStyle(ChatFormatting.RED))
+                    .append(Component.literal("(영혼 가속·신속한 잠행·돌풍 책은 특수 강화서로 변환되어 /enhance에서 사용)")
+                            .withStyle(ChatFormatting.YELLOW)));
         }
     }
 }

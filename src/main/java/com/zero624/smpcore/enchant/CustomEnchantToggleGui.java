@@ -1,5 +1,6 @@
 package com.zero624.smpcore.enchant;
 
+import com.zero624.smpcore.menu.MainMenuGui;
 import com.zero624.smpcore.util.SoundHelper;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
 import eu.pb4.sgui.api.gui.SimpleGui;
@@ -11,16 +12,19 @@ import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.Items;
 
 public class CustomEnchantToggleGui extends SimpleGui {
+    private boolean titleInitialized = false;
 
     public CustomEnchantToggleGui(ServerPlayer player) {
         super(MenuType.GENERIC_9x3, player, false);
         refreshUi();
     }
 
-    private void refreshUi() {
-        this.setTitle(Component.literal("특수 인챈트 ON / OFF 설정")
-                .withStyle(ChatFormatting.DARK_PURPLE, ChatFormatting.BOLD));
+    @Override
+    public boolean canSpectatorsClick() {
+        return false;
+    }
 
+    private void refreshUi() {
         for (int i = 0; i < 27; i++) {
             this.clearSlot(i);
         }
@@ -74,6 +78,15 @@ public class CustomEnchantToggleGui extends SimpleGui {
             this.setSlot(slots[i], el);
         }
 
+        // Back to Main Menu (slot 18)
+        this.setSlot(18, new GuiElementBuilder(Items.COMPASS)
+                .setName(Component.literal("◀ 통합 메뉴로 돌아가기").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+                .addLoreLine(Component.literal("/menu 메인 허브로 이동").withStyle(ChatFormatting.GRAY))
+                .setCallback(() -> {
+                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
+                    MainMenuGui.openFor(player);
+                }));
+
         // Bottom quick buttons: All ON (21) / All OFF (23)
         this.setSlot(21, new GuiElementBuilder(Items.WOOL.lime())
                 .setName(Component.literal("전체 활성화 (ALL ON)").withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
@@ -94,5 +107,11 @@ public class CustomEnchantToggleGui extends SimpleGui {
                             .withStyle(ChatFormatting.RED));
                     refreshUi();
                 }));
+
+        if (!titleInitialized) {
+            titleInitialized = true;
+            this.setTitle(Component.literal("특수 인챈트 ON / OFF 설정")
+                    .withStyle(ChatFormatting.DARK_PURPLE, ChatFormatting.BOLD));
+        }
     }
 }

@@ -3,33 +3,46 @@ package com.zero624.smpcore.shop;
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
 import com.zero624.smpcore.item.SpecialItems;
+import com.zero624.smpcore.menu.MainMenuGui;
+import com.zero624.smpcore.util.GuiReturnRegistry;
+import com.zero624.smpcore.util.SoundHelper;
+import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
 import eu.pb4.sgui.api.gui.SimpleGui;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import com.zero624.smpcore.util.GuiReturnRegistry;
-import com.zero624.smpcore.util.SoundHelper;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.SimpleContainer;
-import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.inventory.Slot;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
 import java.util.List;
 
 public class ShopGui extends SimpleGui {
+    private static final long CONFIRM_WINDOW_MS = 5000L;
+    private static final long CONFIRM_DEBOUNCE_MS = 350L;
+
     private final DynamicShopService shop;
     private final EconomyService economy;
     private final SmpConfig config;
     private final SimpleContainer sellBox;
     private final Runnable returnCallback;
+
     private ShopCategory currentCategory;
     private boolean sellBoxMode = true; // default to convenient drag-and-drop Sell Box!
     private boolean specialItemsMode = false;
     private boolean refreshing = false;
+    private boolean titleInitialized = false;
+    private long lastMarketVersion;
+    private long sellAllConfirmArmedAtMs = 0L;
+    private long sellAllConfirmUntilMs = 0L;
+    private int sellAllPreviewItems = 0;
+    private long sellAllPreviewGold = 0L;
+    private long cachedBalance = 0L;
+    private int tickCounter = 0;
 
     public ShopGui(ServerPlayer player, DynamicShopService shop, EconomyService economy, SmpConfig config, ShopCategory initialCategory) {
         super(MenuType.GENERIC_9x6, player, false);
@@ -37,6 +50,8 @@ public class ShopGui extends SimpleGui {
         this.economy = economy;
         this.config = config;
         this.currentCategory = initialCategory;
+        this.lastMarketVersion = shop.getMarketVersion();
+        this.cachedBalance = economy.getBalance(player.getUUID());
         this.sellBox = new SimpleContainer(27) {
             @Override
             public void setChanged() {
@@ -47,39 +62,192 @@ public class ShopGui extends SimpleGui {
             }
         };
         this.returnCallback = () -> GuiReturnRegistry.returnContainerToPlayer(player, sellBox);
+        refreshUi(true);
+    }
+
+    private static boolean isNormalClick(ClickType type) {
+        return type == ClickType.MOUSE_LEFT
+                || type == ClickType.MOUSE_RIGHT
+                || type == ClickType.MOUSE_LEFT_SHIFT
+                || type == ClickType.MOUSE_RIGHT_SHIFT;
+    }
+
+    @Override
+    public boolean stillValid() {
+        return player.isAlive() && !player.isRemoved();
+    }
+
+    @Override
+    public boolean canSpectatorsClick() {
+        return false;
+    }
+
+    @Override
+    public boolean onAnyClick(int index, ClickType type, ContainerInput action) {
+        if (!player.isAlive() || player.isRemoved()) {
+            return false;
+        }
+        return super.onAnyClick(index, type, action);
+    }
+
+    @Override
+    public void onOpen() {
         GuiReturnRegistry.track(player.getUUID(), returnCallback);
-        refreshUi();
+    }
+
+    @Override
+    public void onTick() {
+        tickCounter++;
+
+        // Clear expired 2-click Sell-All confirmation
+        if (sellAllConfirmUntilMs > 0L && System.currentTimeMillis() > sellAllConfirmUntilMs) {
+            sellAllConfirmUntilMs = 0L;
+            sellAllConfirmArmedAtMs = 0L;
+            updateSellAllButton();
+        }
+
+        // Immediately reflect live market cycle changes without resetting cursor/title
+        long currentVer = shop.getMarketVersion();
+        if (currentVer != lastMarketVersion) {
+            lastMarketVersion = currentVer;
+            cachedBalance = economy.getBalance(player.getUUID());
+            if (sellBoxMode) {
+                updateBalanceAndTimerSlot();
+                updateSellBoxSummaryButtons();
+            } else if (!specialItemsMode) {
+                refreshUi(false);
+            } else {
+                updateBalanceAndTimerSlot();
+            }
+            return;
+        }
+
+        // Refresh countdown timer every second; query DB balance only every 3 seconds
+        if (tickCounter % 60 == 0) {
+            cachedBalance = economy.getBalance(player.getUUID());
+        }
+        if (tickCounter % 20 == 0) {
+            updateBalanceAndTimerSlot();
+        }
+    }
+
+    private void cleanupOnClose() {
+        GuiReturnRegistry.untrack(player.getUUID(), returnCallback);
+        returnCallback.run();
+    }
+
+    @Override
+    public void onManualClose() {
+        cleanupOnClose();
     }
 
     @Override
     public void onRemoved() {
-        GuiReturnRegistry.untrack(player.getUUID(), returnCallback);
-        returnCallback.run();
+        cleanupOnClose();
     }
 
     private void returnSellBoxItems() {
         GuiReturnRegistry.returnContainerToPlayer(player, sellBox);
     }
 
-    private void refreshUi() {
+    private void refreshUi(boolean updateTitle) {
         refreshing = true;
         try {
-            refreshUiInternal();
+            refreshUiInternal(updateTitle);
         } finally {
             refreshing = false;
         }
     }
 
-    private void refreshUiInternal() {
-        this.setTitle(Component.literal(specialItemsMode
-                ? "변동 시세 상점 - [특수 아이템 / 수표]"
-                : (sellBoxMode
-                        ? "변동 시세 상점 - [아이템 넣어 판매]"
-                        : "변동 시세 상점 - " + currentCategory.displayName()))
-                .withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.BOLD));
+    private void updateBalanceAndTimerSlot() {
+        long secsLeft = shop.getSecondsUntilNextCycle();
+        long minsLeft = secsLeft / 60;
+        long remSecs = secsLeft % 60;
+        GuiElementBuilder info = new GuiElementBuilder(Items.GOLD_INGOT)
+                .setName(Component.literal("내 보유 재화: " + config.formatMoney(cachedBalance))
+                        .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
+                .addLoreLine(Component.literal(String.format("다음 시세 변동까지: %d분 %02d초", minsLeft, remSecs))
+                        .withStyle(ChatFormatting.AQUA))
+                .addLoreLine(Component.literal(String.format("★ 오늘의 특산물 (%.1f배):", config.specialtyMultiplier))
+                        .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
+        List<ShopItemDef> specs = shop.getSpecialties();
+        if (specs.isEmpty()) {
+            info.addLoreLine(Component.literal("  없음").withStyle(ChatFormatting.GRAY));
+        } else {
+            for (ShopItemDef def : specs) {
+                info.addLoreLine(Component.literal("  • " + def.displayName() + " (" + config.formatMoney(shop.getEffectivePrice(def)) + ")")
+                        .withStyle(ChatFormatting.YELLOW));
+            }
+        }
+        this.setSlot(7, info);
+    }
 
-        // Clear all slots
+    private void updateSellAllButton() {
+        boolean confirming = sellAllConfirmUntilMs > System.currentTimeMillis();
+        GuiElementBuilder btn = new GuiElementBuilder(confirming ? Items.CONCRETE.lime() : Items.EMERALD_BLOCK)
+                .setName(Component.literal(confirming ? "⚠ 한 번 더 클릭하여 전체 판매 확정!" : "인벤토리 전체 판매")
+                        .withStyle(confirming ? ChatFormatting.YELLOW : ChatFormatting.GREEN, ChatFormatting.BOLD));
+        if (confirming) {
+            btn.addLoreLine(Component.literal("예상 판매: " + sellAllPreviewItems + "개 (+" + config.formatMoney(sellAllPreviewGold) + ")")
+                    .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD));
+            btn.addLoreLine(Component.literal("핫바·보조손의 상점 품목도 함께 판매됩니다! (5초 내 클릭)")
+                    .withStyle(ChatFormatting.RED));
+        } else {
+            btn.addLoreLine(Component.literal("인벤토리의 모든 상점 품목을 한 번에 판매합니다.")
+                    .withStyle(ChatFormatting.GRAY));
+        }
+        btn.addLoreLine(Component.literal("(인챈트된 아이템은 제외됩니다 / 2회 클릭 확인)")
+                        .withStyle(ChatFormatting.DARK_GRAY))
+                .setCallback(type -> {
+                    if (!isNormalClick(type)) return;
+                    long now = System.currentTimeMillis();
+                    if (sellAllConfirmUntilMs <= now) {
+                        DynamicShopService.SellResult preview = shop.estimateInventorySellAll(player);
+                        if (preview.itemsSold() <= 0) {
+                            SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
+                            player.sendSystemMessage(Component.literal("[상점] 판매할 수 있는 아이템이 인벤토리에 없습니다.")
+                                    .withStyle(ChatFormatting.RED));
+                            return;
+                        }
+                        sellAllPreviewItems = preview.itemsSold();
+                        sellAllPreviewGold = preview.totalEarned();
+                        sellAllConfirmArmedAtMs = now;
+                        sellAllConfirmUntilMs = now + CONFIRM_WINDOW_MS;
+                        SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.6f, 1.2f);
+                        updateSellAllButton();
+                        return;
+                    }
+                    if (now - sellAllConfirmArmedAtMs < CONFIRM_DEBOUNCE_MS) {
+                        return;
+                    }
+                    sellAllConfirmUntilMs = 0L;
+                    sellAllConfirmArmedAtMs = 0L;
+                    DynamicShopService.SellResult res = shop.sellAllFromInventory(player);
+                    if (res.itemsSold() > 0) {
+                        cachedBalance = economy.getBalance(player.getUUID());
+                        SoundHelper.play(player, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.8f, 1.2f);
+                        player.sendSystemMessage(Component.literal("[상점] ")
+                                .withStyle(ChatFormatting.GOLD)
+                                .append(Component.literal("총 " + res.itemsSold() + "개 판매 완료! ")
+                                        .withStyle(ChatFormatting.GRAY))
+                                .append(Component.literal("+" + config.formatMoney(res.totalEarned()))
+                                        .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD)));
+                        refreshUi(false);
+                    } else {
+                        SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
+                        player.sendSystemMessage(Component.literal("[상점] 판매할 수 있는 아이템이 인벤토리에 없습니다.")
+                                .withStyle(ChatFormatting.RED));
+                        updateSellAllButton();
+                    }
+                });
+        if (confirming) btn.glow();
+        this.setSlot(6, btn);
+    }
+
+    private void refreshUiInternal(boolean updateTitle) {
+        // Clear all slots (preserve real sellBox slots when staying in sellBoxMode)
         for (int i = 0; i < 54; i++) {
+            if (sellBoxMode && !specialItemsMode && i >= 9 && i < 36) continue;
             this.clearSlot(i);
         }
 
@@ -91,19 +259,23 @@ public class ShopGui extends SimpleGui {
         }
 
         // Sell Box tab (slot 0)
+        boolean sellBoxSelected = sellBoxMode && !specialItemsMode;
         GuiElementBuilder sellBoxTab = new GuiElementBuilder(Items.CHEST)
-                .setName(Component.literal((sellBoxMode && !specialItemsMode ? "▶ " : "") + "아이템 넣어 판매")
-                        .withStyle(ChatFormatting.YELLOW, (sellBoxMode && !specialItemsMode) ? ChatFormatting.BOLD : ChatFormatting.RESET))
+                .setName(Component.literal((sellBoxSelected ? "▶ " : "") + "아이템 넣어 판매")
+                        .withStyle(style -> style.withColor(ChatFormatting.YELLOW).withBold(sellBoxSelected).withItalic(false)))
                 .addLoreLine(Component.literal("아이템을 직접 넣어서 한 번에 판매합니다!").withStyle(ChatFormatting.GRAY))
-                .setCallback(() -> {
+                .setCallback(type -> {
+                    if (!isNormalClick(type)) return;
                     if (!sellBoxMode || specialItemsMode) {
+                        sellAllConfirmUntilMs = 0L;
+                        sellAllConfirmArmedAtMs = 0L;
                         specialItemsMode = false;
                         sellBoxMode = true;
                         SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                        refreshUi();
+                        refreshUi(true);
                     }
                 });
-        if (sellBoxMode && !specialItemsMode) sellBoxTab.glow();
+        if (sellBoxSelected) sellBoxTab.glow();
         this.setSlot(0, sellBoxTab);
 
         // Category tabs (slots 1, 2, 3, 4)
@@ -113,17 +285,20 @@ public class ShopGui extends SimpleGui {
             boolean selected = (!sellBoxMode && !specialItemsMode && cat == currentCategory);
             GuiElementBuilder tab = new GuiElementBuilder(cat.icon())
                     .setName(Component.literal((selected ? "▶ " : "") + cat.displayName() + " 시세")
-                            .withStyle(cat.color(), selected ? ChatFormatting.BOLD : ChatFormatting.RESET))
+                            .withStyle(style -> style.withColor(cat.color()).withBold(selected).withItalic(false)))
                     .addLoreLine(Component.literal(selected ? "현재 보고 있는 카테고리" : "클릭하여 시세 확인 및 판매")
                             .withStyle(ChatFormatting.GRAY))
-                    .setCallback(() -> {
+                    .setCallback(type -> {
+                        if (!isNormalClick(type)) return;
                         if (sellBoxMode || specialItemsMode || this.currentCategory != cat) {
+                            sellAllConfirmUntilMs = 0L;
+                            sellAllConfirmArmedAtMs = 0L;
                             if (sellBoxMode) returnSellBoxItems();
                             sellBoxMode = false;
                             specialItemsMode = false;
                             this.currentCategory = cat;
                             SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                            refreshUi();
+                            refreshUi(true);
                         }
                     });
             if (selected) {
@@ -133,84 +308,82 @@ public class ShopGui extends SimpleGui {
         }
 
         // Special Items & Cash Checks tab (slot 5)
-        GuiElementBuilder specialTab = new GuiElementBuilder(Items.ENDER_PEARL)
+        GuiElementBuilder specialTab = new GuiElementBuilder(Items.PAPER)
                 .setName(Component.literal((specialItemsMode ? "▶ " : "") + "특수 아이템 / 수표")
-                        .withStyle(ChatFormatting.AQUA, specialItemsMode ? ChatFormatting.BOLD : ChatFormatting.RESET))
-                .addLoreLine(Component.literal("TP권, 인벤세이브권 구매 및 현금 수표 출금").withStyle(ChatFormatting.GRAY))
-                .setCallback(() -> {
+                        .withStyle(style -> style.withColor(ChatFormatting.AQUA).withBold(specialItemsMode).withItalic(false)))
+                .addLoreLine(Component.literal("인벤세이브권 구매 및 현금 수표 출금").withStyle(ChatFormatting.GRAY))
+                .setCallback(type -> {
+                    if (!isNormalClick(type)) return;
                     if (!specialItemsMode) {
+                        sellAllConfirmUntilMs = 0L;
+                        sellAllConfirmArmedAtMs = 0L;
                         if (sellBoxMode) returnSellBoxItems();
                         sellBoxMode = false;
                         specialItemsMode = true;
                         SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                        refreshUi();
+                        refreshUi(true);
                     }
                 });
         if (specialItemsMode) specialTab.glow();
         this.setSlot(5, specialTab);
 
-        // Player balance & market timer (slot 6)
-        long balance = economy.getBalance(player.getUUID());
-        long secsLeft = shop.getSecondsUntilNextCycle();
-        long minsLeft = secsLeft / 60;
-        long remSecs = secsLeft % 60;
-        this.setSlot(6, new GuiElementBuilder(Items.GOLD_INGOT)
-                .setName(Component.literal("내 보유 재화: " + config.formatMoney(balance))
-                        .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
-                .addLoreLine(Component.literal(String.format("다음 시세 변동까지: %d분 %02d초", minsLeft, remSecs))
-                        .withStyle(ChatFormatting.AQUA))
-                .addLoreLine(Component.literal("특산물 품목은 판매가 1.5배 적용!")
-                        .withStyle(ChatFormatting.GOLD)));
+        // Sell all button (slot 6 — separated from Close button, with 2-click confirmation)
+        updateSellAllButton();
 
-        // Sell all button (slot 7)
-        this.setSlot(7, new GuiElementBuilder(Items.EMERALD_BLOCK)
-                .setName(Component.literal("인벤토리 전체 판매")
-                        .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
-                .addLoreLine(Component.literal("인벤토리의 모든 상점 품목을 한 번에 판매합니다.")
-                        .withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("(인챈트된 아이템은 제외됩니다)")
-                        .withStyle(ChatFormatting.DARK_GRAY))
-                .setCallback(() -> {
-                    DynamicShopService.SellResult res = shop.sellAllFromInventory(player);
-                    if (res.itemsSold() > 0) {
-                        SoundHelper.play(player, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.8f, 1.2f);
-                        player.sendSystemMessage(Component.literal("[상점] ")
-                                .withStyle(ChatFormatting.GOLD)
-                                .append(Component.literal("총 " + res.itemsSold() + "개 판매 완료! ")
-                                        .withStyle(ChatFormatting.GRAY))
-                                .append(Component.literal("+" + config.formatMoney(res.totalEarned()))
-                                        .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD)));
-                        refreshUi();
-                    } else {
-                        SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
-                        player.sendSystemMessage(Component.literal("[상점] 판매할 수 있는 아이템이 인벤토리에 없습니다.")
-                                .withStyle(ChatFormatting.RED));
-                    }
-                }));
+        // Player balance & market timer (slot 7)
+        updateBalanceAndTimerSlot();
 
         // Close button (slot 8)
         this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
                 .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(() -> this.close()));
+                .setCallback(type -> {
+                    if (isNormalClick(type)) this.close();
+                }));
 
         if (specialItemsMode) {
             renderSpecialItemsTab(filler);
-            return;
-        }
-
-        if (sellBoxMode) {
+        } else if (sellBoxMode) {
             // 27 real interactive slots (slots 9..35)
             for (int i = 0; i < 27; i++) {
-                this.setSlot(9 + i, new Slot(sellBox, i, 0, 0, Slot.Section.CONTAINER));
+                if (this.getCustomSlot(9 + i) == null) {
+                    Slot s = new Slot(sellBox, i, 0, 0, Slot.Section.CONTAINER);
+                    s.index = 9 + i;
+                    this.setSlot(9 + i, s);
+                }
             }
             // Divider row (slots 36..44) & Bottom bar (slots 45..53)
             for (int i = 36; i < 54; i++) {
                 this.setSlot(i, filler);
             }
             updateSellBoxSummaryButtons();
-            return;
+        } else {
+            renderCategoryGrid(filler);
         }
 
+        // Back to Main Menu (slot 45, consistent across all tabs)
+        this.setSlot(45, new GuiElementBuilder(Items.COMPASS)
+                .setName(Component.literal("◀ 통합 메뉴로 돌아가기").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+                .addLoreLine(Component.literal("/menu 메인 허브로 이동").withStyle(ChatFormatting.GRAY))
+                .setCallback(type -> {
+                    if (!isNormalClick(type)) return;
+                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
+                    cleanupOnClose();
+                    MainMenuGui.openFor(player);
+                }));
+
+        // Update title AFTER populating slots so forceUpdateAll sends fresh slots without 1-tick flash
+        if (updateTitle || !titleInitialized) {
+            titleInitialized = true;
+            this.setTitle(Component.literal(specialItemsMode
+                    ? "변동 시세 상점 - [특수 아이템 / 수표]"
+                    : (sellBoxMode
+                            ? "변동 시세 상점 - [아이템 넣어 판매]"
+                            : "변동 시세 상점 - " + currentCategory.displayName()))
+                    .withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.BOLD));
+        }
+    }
+
+    private void renderCategoryGrid(GuiElementBuilder filler) {
         // Item grid (slots 9..44)
         List<ShopItemDef> items = shop.getItemsByCategory(currentCategory);
         for (int i = 0; i < items.size() && i < 36; i++) {
@@ -226,7 +399,7 @@ public class ShopGui extends SimpleGui {
 
             if (state.specialty()) {
                 el.glow();
-                el.addLoreLine(Component.literal("★ 오늘의 특산물! (1.5배 적용)")
+                el.addLoreLine(Component.literal(String.format("★ 오늘의 특산물! (%.1f배 적용)", config.specialtyMultiplier))
                         .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
             }
 
@@ -253,6 +426,7 @@ public class ShopGui extends SimpleGui {
                     .withStyle(ChatFormatting.GRAY));
 
             el.setCallback(type -> {
+                if (!isNormalClick(type)) return;
                 int amountToSell;
                 if (type.shift) {
                     amountToSell = Integer.MAX_VALUE;
@@ -264,6 +438,7 @@ public class ShopGui extends SimpleGui {
 
                 DynamicShopService.SellResult res = shop.sellItem(player, def, amountToSell);
                 if (res.itemsSold() > 0) {
+                    cachedBalance = economy.getBalance(player.getUUID());
                     SoundHelper.play(player, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.7f, 1.1f);
                     player.sendSystemMessage(Component.literal("[상점] ")
                             .withStyle(ChatFormatting.GOLD)
@@ -271,7 +446,7 @@ public class ShopGui extends SimpleGui {
                                     .withStyle(ChatFormatting.GRAY))
                             .append(Component.literal("+" + config.formatMoney(res.totalEarned()))
                                     .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD)));
-                    refreshUi();
+                    refreshUi(false);
                 } else {
                     SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
                 }
@@ -291,34 +466,22 @@ public class ShopGui extends SimpleGui {
             this.setSlot(i, filler);
         }
 
-        // XP Teleport info card (slot 20 — replaced TP Ticket)
-        int curXp = com.zero624.smpcore.util.XpHelper.getTotalXpPoints(player);
-        this.setSlot(20, new GuiElementBuilder(Items.EXPERIENCE_BOTTLE)
-                .glow()
-                .setName(Component.literal("✦ 경험치 순간이동 (TP) 안내")
-                        .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
-                .addLoreLine(Component.literal("현재 보유 경험치: " + curXp + "XP").withStyle(ChatFormatting.GREEN))
-                .addLoreLine(Component.literal("기본: " + config.tpBaseXp + "XP").withStyle(ChatFormatting.YELLOW))
-                .addLoreLine(Component.literal("거리: " + config.tpDistanceUnit + "블록당 +" + config.tpXpPerUnit + "XP").withStyle(ChatFormatting.YELLOW))
-                .addLoreLine(Component.literal("차원 이동 할증: +" + config.tpCrossDimExtraXp + "XP").withStyle(ChatFormatting.GOLD))
-                .addLoreLine(Component.empty())
-                .addLoreLine(Component.literal("좌표: /tpuse [overworld|nether|end] <x> <y> <z>").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("유저: /tpa <닉네임> (상대 동의 필요)").withStyle(ChatFormatting.GRAY)));
-
-        // Keep-Inventory Ticket (slot 24)
-        long keepPrice = config.keepInvTicketPrice;
-        this.setSlot(24, GuiElementBuilder.from(SpecialItems.createKeepInvTicket(1))
+        // Keep-Inventory Ticket (centered at slot 22)
+        long keepPrice = Math.max(1L, config.keepInvTicketPrice);
+        this.setSlot(22, GuiElementBuilder.from(SpecialItems.createKeepInvTicket(1))
                 .addLoreLine(Component.empty())
                 .addLoreLine(Component.literal("구매 가격: " + config.formatMoney(keepPrice))
                         .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("▶ 클릭하여 1장 구매").withStyle(ChatFormatting.GREEN))
-                .setCallback(() -> {
+                .setCallback(type -> {
+                    if (!isNormalClick(type)) return;
                     if (economy.withdraw(player.getUUID(), player.getName().getString(), keepPrice, "SHOP_BUY:keep_inv_ticket")) {
+                        cachedBalance = economy.getBalance(player.getUUID());
                         SpecialItems.giveOrDrop(player, SpecialItems.createKeepInvTicket(1));
                         SoundHelper.play(player, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.8f, 1.2f);
                         player.sendSystemMessage(Component.literal("[상점] 인벤세이브권 1장을 구매했습니다! (-" + config.formatMoney(keepPrice) + ")")
                                 .withStyle(ChatFormatting.GOLD));
-                        refreshUi();
+                        updateBalanceAndTimerSlot();
                     } else {
                         SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
                         player.sendSystemMessage(Component.literal("[상점] 잔액이 부족합니다.").withStyle(ChatFormatting.RED));
@@ -333,13 +496,15 @@ public class ShopGui extends SimpleGui {
             this.setSlot(checkSlots[i], GuiElementBuilder.from(SpecialItems.createCashCheck(amt, config))
                     .addLoreLine(Component.literal("▶ 클릭하여 출금 (또는 /withdraw <금액>)")
                             .withStyle(ChatFormatting.GREEN))
-                    .setCallback(() -> {
+                    .setCallback(type -> {
+                        if (!isNormalClick(type)) return;
                         if (economy.withdraw(player.getUUID(), player.getName().getString(), amt, "CASH_CHECK_WITHDRAW")) {
+                            cachedBalance = economy.getBalance(player.getUUID());
                             SpecialItems.giveOrDrop(player, SpecialItems.createCashCheck(amt, config));
                             SoundHelper.play(player, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.7f, 1.0f);
                             player.sendSystemMessage(Component.literal("[수표] " + config.formatMoney(amt) + " 수표를 발행했습니다! (우클릭으로 입금)")
                                     .withStyle(ChatFormatting.GREEN));
-                            refreshUi();
+                            updateBalanceAndTimerSlot();
                         } else {
                             SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
                             player.sendSystemMessage(Component.literal("[수표] 잔액이 부족합니다.").withStyle(ChatFormatting.RED));
@@ -360,10 +525,19 @@ public class ShopGui extends SimpleGui {
                 .glow()
                 .setName(Component.literal("✔ 넣은 아이템 판매하기 (+" + config.formatMoney(estimated) + ")")
                         .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
-                .addLoreLine(Component.literal("특산물(1.5배) 및 특상품/황금 작물 배율이 자동 적용됩니다.").withStyle(ChatFormatting.GOLD))
-                .setCallback(() -> {
-                    DynamicShopService.SellResult res = shop.sellFromContainer(player, sellBox);
+                .addLoreLine(Component.literal(String.format("특산물(%.1f배) 및 특상품/황금 작물 배율이 자동 적용됩니다.", config.specialtyMultiplier))
+                        .withStyle(ChatFormatting.GOLD))
+                .setCallback(type -> {
+                    if (!isNormalClick(type)) return;
+                    DynamicShopService.SellResult res;
+                    refreshing = true;
+                    try {
+                        res = shop.sellFromContainer(player, sellBox);
+                    } finally {
+                        refreshing = false;
+                    }
                     if (res.itemsSold() > 0) {
+                        cachedBalance = economy.getBalance(player.getUUID());
                         SoundHelper.play(player, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.8f, 1.2f);
                         player.sendSystemMessage(Component.literal("[상점] ")
                                 .withStyle(ChatFormatting.GOLD)
@@ -371,7 +545,8 @@ public class ShopGui extends SimpleGui {
                                         .withStyle(ChatFormatting.GRAY))
                                 .append(Component.literal("+" + config.formatMoney(res.totalEarned()))
                                         .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD)));
-                        refreshUi();
+                        updateBalanceAndTimerSlot();
+                        updateSellBoxSummaryButtons();
                     } else {
                         SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
                         player.sendSystemMessage(Component.literal("[상점] 판매 가능한 상점 품목을 먼저 넣어주세요.")

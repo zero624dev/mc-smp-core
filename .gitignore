@@ -17,3 +17,6 @@ run/
 
 # OS
 .DS_Store
+
+# Local changelog
+CHANGELOG.md

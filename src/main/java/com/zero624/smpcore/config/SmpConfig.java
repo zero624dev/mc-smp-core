@@ -23,32 +23,33 @@ public class SmpConfig {
     public int specialtyCount = 2;
     public double specialtyMultiplier = 1.5;
     public double maxRandomFluctuation = 0.15;
-    public double volumePressureFactor = 0.0005;
+    public double volumePressureFactor = 0.0005; // legacy (superseded by value-based cap below)
+    public long volumePressureCapGold = 50_000L; // Base-price Gold sold in one cycle for max supply pressure (2,500G per -1%)
+    public double maxVolumePressureDrop = 0.20;  // Max single-cycle supply drop (-20%)
 
     // Enchant Sink settings
     public boolean blockVanillaEnchantingTable = true;
     public boolean blockAnvilEnchanting = true;
     public boolean stripUnapprovedWorldEnchants = true;
     public double enchantCurseChance = 0.0005; // 0.05%
-    public long customEnchantRollCost = 1500L;
-    public long vanillaUpgradeBaseCost = 400L;
+
+    // XP Mending settings
+    public boolean xpMendingEnabled = true;
+    public double xpMendDurabilityPerXp = 1.5; // Vanilla orb mending is 2.0
+    public int xpMendCooldownMs = 500;
 
     // Auction House settings
     public double auctionFeeRate = 0.03; // 3% sale fee
     public double auctionListingFeeRate = 0.02; // 2% listing fee
     public long auctionListingFeeMin = 10L;
     public int auctionMaxListingsPerPlayer = 10;
+    public int auctionExpiryHours = 168; // 7 days (0 = never expires)
 
     // Gameplay tweaks
     public double spawnDeathHungerKeepRadius = 32.0;
 
-    // Special Shop Items & XP-based Teleport
-    public long tpTicketPrice = 1500L;
+    // Special Shop Items
     public long keepInvTicketPrice = 2000L;
-    public int tpBaseXp = 30;
-    public int tpDistanceUnit = 10;
-    public int tpXpPerUnit = 1;
-    public int tpCrossDimExtraXp = 100;
 
     // Stunt Challenge settings
     public int challengeMinPlayers = 4;
@@ -58,7 +59,8 @@ public class SmpConfig {
 
     // Stock Market settings
     public int stockCycleMinutes = 5;
-    public double stockSellFeeRate = 0.01;
+    public double stockSellFeeRate = 0.04;
+    public long stockMaxSharesPerSymbol = 100_000L;
 
     public String formatMoney(long amount) {
         return String.format("%,d%s", amount, currencySymbol);
@@ -79,7 +81,7 @@ public class SmpConfig {
             SmpConfig defaults = new SmpConfig();
             defaults.save(file);
             return defaults;
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             SmpCoreMod.LOGGER.error("Failed to load smpcore.json, using defaults", e);
             return new SmpConfig();
         }

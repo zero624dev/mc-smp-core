@@ -1,12 +1,16 @@
 package com.zero624.smpcore.codex;
 
+import com.zero624.smpcore.SmpCoreMod;
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.db.DatabaseManager;
 import com.zero624.smpcore.economy.EconomyService;
 import net.fabricmc.fabric.api.entity.event.v1.ServerEntityCombatEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -30,12 +34,12 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class CodexService {
-    public record MilestoneDef(String key, int percent, long rewardGold, String titleReward) {}
+    public record MilestoneDef(String key, int percent, long rewardGold, String label) {}
 
     public static final List<MilestoneDef> MILESTONES = List.of(
-            new MilestoneDef("milestone_25", 25, 2000L, "견습 수집가"),
-            new MilestoneDef("milestone_50", 50, 5000L, "숙련 탐험가"),
-            new MilestoneDef("milestone_100", 100, 15000L, "전설의 도감 마스터")
+            new MilestoneDef("milestone_25", 25, 2000L, "초급 수집 보상"),
+            new MilestoneDef("milestone_50", 50, 5000L, "중급 수집 보상"),
+            new MilestoneDef("milestone_100", 100, 15000L, "도감 완성 보상")
     );
 
     private final DatabaseManager db;
@@ -46,7 +50,11 @@ public class CodexService {
     private final Map<Item, CodexEntryDef> byItem = new HashMap<>();
     private final Map<String, CodexEntryDef> byEntityId = new HashMap<>();
 
+    private record InvScanState(Inventory inv, int timesChanged) {}
+
     private final Map<UUID, Set<String>> unlockedCache = new ConcurrentHashMap<>();
+    private final Map<UUID, Set<String>> claimedCache = new ConcurrentHashMap<>();
+    private final Map<UUID, InvScanState> lastInvScan = new ConcurrentHashMap<>();
 
     public CodexService(DatabaseManager db, EconomyService economy, SmpConfig config) {
         this.db = db;
@@ -138,8 +146,16 @@ public class CodexService {
     }
 
     public void registerEvents() {
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            UUID id = handler.getPlayer().getUUID();
+            unlockedCache.remove(id);
+            claimedCache.remove(id);
+            lastInvScan.remove(id);
+        });
+
         ServerEntityCombatEvents.AFTER_KILLED_OTHER_ENTITY.register((world, entity, killed, src) -> {
             if (entity instanceof ServerPlayer sp) {
+                if (sp.isCreative() || sp.isSpectator()) return;
                 String entityId = BuiltInRegistries.ENTITY_TYPE.getKey(killed.getType()).toString();
                 CodexEntryDef def = byEntityId.get(entityId);
                 if (def != null) {
@@ -150,44 +166,72 @@ public class CodexService {
     }
 
     public void tick(MinecraftServer server) {
-        // Scan player inventories every 40 ticks (2 seconds) for new codex items
+        // Scan player inventories every 40 ticks (2 seconds) for new codex items; skip unchanged inventories in O(1)
         if (server.getTickCount() % 40 != 0) return;
         for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
-            Set<String> unlocked = getUnlocked(sp.getUUID());
+            if (sp.isCreative() || sp.isSpectator() || !sp.isAlive()) continue;
+            UUID id = sp.getUUID();
             Inventory inv = sp.getInventory();
-            for (int i = 0; i < inv.getContainerSize(); i++) {
-                ItemStack stack = inv.getItem(i);
-                if (stack.isEmpty()) continue;
-                CodexEntryDef def = byItem.get(stack.getItem());
-                if (def != null && !unlocked.contains(def.id())) {
-                    tryUnlock(sp, def);
+            int curChanges = inv.getTimesChanged();
+            InvScanState prev = lastInvScan.get(id);
+            if (prev != null && prev.inv() == inv && prev.timesChanged() == curChanges) {
+                continue;
+            }
+            Set<String> unlocked = getUnlocked(id);
+            if (unlocked.size() < entries.size()) {
+                for (int i = 0; i < inv.getContainerSize(); i++) {
+                    ItemStack stack = inv.getItem(i);
+                    if (stack.isEmpty()) continue;
+                    CodexEntryDef def = byItem.get(stack.getItem());
+                    if (def != null && !unlocked.contains(def.id())) {
+                        tryUnlock(sp, def);
+                    }
                 }
             }
+            lastInvScan.put(id, new InvScanState(inv, inv.getTimesChanged()));
         }
     }
 
     public void tryUnlock(ServerPlayer player, CodexEntryDef def) {
         Set<String> unlocked = getUnlocked(player.getUUID());
-        if (!unlocked.add(def.id())) {
+        if (unlocked.contains(def.id())) {
             return;
         }
 
-        db.execute(conn -> {
-            long now = Instant.now().getEpochSecond();
-            try (PreparedStatement ps = conn.prepareStatement("""
-                    INSERT OR IGNORE INTO codex_entries (uuid, entry_id, category, obtained_at)
-                    VALUES (?, ?, ?, ?)
-                    """)) {
-                ps.setString(1, player.getUUID().toString());
-                ps.setString(2, def.id());
-                ps.setString(3, def.category().name());
-                ps.setLong(4, now);
-                ps.executeUpdate();
-            }
-            return null;
-        });
+        // Single atomic transaction: insert codex entry + deposit gold reward (never desyncs cache or loses reward)
+        boolean inserted;
+        try {
+            inserted = db.executeInTransaction(conn -> {
+                long now = Instant.now().getEpochSecond();
+                boolean newlyInserted;
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        INSERT OR IGNORE INTO codex_entries (uuid, entry_id, category, obtained_at)
+                        VALUES (?, ?, ?, ?)
+                        """)) {
+                    ps.setString(1, player.getUUID().toString());
+                    ps.setString(2, def.id());
+                    ps.setString(3, def.category().name());
+                    ps.setLong(4, now);
+                    newlyInserted = ps.executeUpdate() > 0;
+                }
+                if (newlyInserted && def.rewardGold() > 0) {
+                    economy.depositInTx(conn, player.getUUID(), player.getName().getString(), def.rewardGold(), "CODEX_UNLOCK:" + def.id());
+                }
+                return newlyInserted;
+            });
+        } catch (RuntimeException e) {
+            SmpCoreMod.LOGGER.error("Failed to unlock codex entry {} for {}", def.id(), player.getName().getString(), e);
+            return;
+        }
 
-        economy.deposit(player.getUUID(), player.getName().getString(), def.rewardGold(), "CODEX_UNLOCK:" + def.id());
+        int beforePct = getCompletionPercent(player.getUUID());
+
+        // Update cache only after DB commit succeeds
+        unlocked.add(def.id());
+        if (!inserted) {
+            return;
+        }
+
         player.giveExperiencePoints(def.rewardXp());
         SoundHelper.play(player, SoundEvents.PLAYER_LEVELUP, 0.7f, 1.3f);
 
@@ -198,6 +242,24 @@ public class CodexService {
                 .append(Component.literal("최초 등록! +" + config.formatMoney(def.rewardGold()) + " / +" + def.rewardXp() + "XP ")
                         .withStyle(ChatFormatting.GREEN))
                 .append(Component.literal("(전체 달성률 " + pct + "%)").withStyle(ChatFormatting.GRAY)));
+
+        // Notify if a new milestone just became claimable
+        Set<String> claimed = getClaimedMilestones(player.getUUID());
+        for (MilestoneDef m : MILESTONES) {
+            if (beforePct < m.percent() && pct >= m.percent() && !claimed.contains(m.key())) {
+                Component claimBtn = Component.literal("[/codex 보상 수령]")
+                        .withStyle(style -> style
+                                .withColor(ChatFormatting.GREEN)
+                                .withBold(true)
+                                .withClickEvent(new ClickEvent.RunCommand("/codex"))
+                                .withHoverEvent(new HoverEvent.ShowText(Component.literal("클릭하여 도감을 열고 보상을 수령합니다"))));
+                player.sendSystemMessage(Component.literal("★ [도감 마일스톤 도달!] ")
+                        .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                        .append(Component.literal(m.percent() + "% 달성 보상(" + config.formatMoney(m.rewardGold()) + ")을 수령할 수 있습니다! ")
+                                .withStyle(ChatFormatting.YELLOW))
+                        .append(claimBtn));
+            }
+        }
     }
 
     public Set<String> getUnlocked(UUID uuid) {
@@ -216,10 +278,10 @@ public class CodexService {
     }
 
     public Set<String> getClaimedMilestones(UUID uuid) {
-        return db.execute(conn -> {
-            Set<String> set = new HashSet<>();
+        return claimedCache.computeIfAbsent(uuid, id -> db.execute(conn -> {
+            Set<String> set = ConcurrentHashMap.newKeySet();
             try (PreparedStatement ps = conn.prepareStatement("SELECT milestone_key FROM codex_milestones WHERE uuid = ?")) {
-                ps.setString(1, uuid.toString());
+                ps.setString(1, id.toString());
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         set.add(rs.getString("milestone_key"));
@@ -227,34 +289,53 @@ public class CodexService {
                 }
             }
             return set;
-        });
+        }));
     }
 
     public boolean claimMilestone(ServerPlayer player, MilestoneDef milestone) {
         int pct = getCompletionPercent(player.getUUID());
         if (pct < milestone.percent()) return false;
 
-        boolean inserted = db.execute(conn -> {
-            long now = Instant.now().getEpochSecond();
-            try (PreparedStatement ps = conn.prepareStatement("""
-                    INSERT OR IGNORE INTO codex_milestones (uuid, milestone_key, claimed_at)
-                    VALUES (?, ?, ?)
-                    """)) {
-                ps.setString(1, player.getUUID().toString());
-                ps.setString(2, milestone.key());
-                ps.setLong(3, now);
-                return ps.executeUpdate() > 0;
-            }
-        });
+        // Single atomic transaction: record milestone claim + deposit reward
+        boolean inserted;
+        try {
+            inserted = db.executeInTransaction(conn -> {
+                long now = Instant.now().getEpochSecond();
+                boolean newlyClaimed;
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        INSERT OR IGNORE INTO codex_milestones (uuid, milestone_key, claimed_at)
+                        VALUES (?, ?, ?)
+                        """)) {
+                    ps.setString(1, player.getUUID().toString());
+                    ps.setString(2, milestone.key());
+                    ps.setLong(3, now);
+                    newlyClaimed = ps.executeUpdate() > 0;
+                }
+                if (newlyClaimed && milestone.rewardGold() > 0) {
+                    economy.depositInTx(conn, player.getUUID(), player.getName().getString(), milestone.rewardGold(), "CODEX_MILESTONE:" + milestone.key());
+                }
+                if (newlyClaimed) {
+                    db.runAfterCommit(() -> claimedCache.computeIfPresent(player.getUUID(), (k, set) -> {
+                        set.add(milestone.key());
+                        return set;
+                    }));
+                }
+                return newlyClaimed;
+            });
+        } catch (RuntimeException e) {
+            SmpCoreMod.LOGGER.error("Failed to claim codex milestone {} for {}", milestone.key(), player.getName().getString(), e);
+            player.sendSystemMessage(Component.literal("[도감] 마일스톤 보상 수령에 실패했습니다. (잔액 한도 초과 또는 오류)")
+                    .withStyle(ChatFormatting.RED));
+            return false;
+        }
 
         if (!inserted) return false;
 
-        economy.deposit(player.getUUID(), player.getName().getString(), milestone.rewardGold(), "CODEX_MILESTONE:" + milestone.key());
         SoundHelper.play(player, SoundEvents.PLAYER_LEVELUP, 1.0f, 1.0f);
         player.sendSystemMessage(Component.literal("[도감 마일스톤 달성!] ")
                 .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
-                .append(Component.literal(milestone.percent() + "% 보상 수령: +" + config.formatMoney(milestone.rewardGold())
-                        + " & 칭호 [" + milestone.titleReward() + "]")
+                .append(Component.literal(milestone.percent() + "% 보상 수령 (" + milestone.label() + "): +"
+                        + config.formatMoney(milestone.rewardGold()))
                         .withStyle(ChatFormatting.YELLOW)));
 
         if (milestone.percent() == 100 && player.level().getServer() != null) {
@@ -267,13 +348,37 @@ public class CodexService {
         return true;
     }
 
+    public int getActiveUnlockedCount(UUID uuid) {
+        Set<String> unlocked = getUnlocked(uuid);
+        int count = 0;
+        for (CodexEntryDef def : entries) {
+            if (unlocked.contains(def.id())) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     public int getCompletionPercent(UUID uuid) {
         if (entries.isEmpty()) return 0;
-        return (int) Math.floor((getUnlocked(uuid).size() * 100.0) / entries.size());
+        int pct = (int) Math.floor((getActiveUnlockedCount(uuid) * 100.0) / entries.size());
+        return Math.max(0, Math.min(100, pct));
     }
 
     public List<CodexEntryDef> getByCategory(CodexCategory category) {
         return entries.stream().filter(e -> e.category() == category).toList();
+    }
+
+    public int countClaimableMilestones(UUID uuid) {
+        int pct = getCompletionPercent(uuid);
+        Set<String> claimed = getClaimedMilestones(uuid);
+        int count = 0;
+        for (MilestoneDef m : MILESTONES) {
+            if (pct >= m.percent() && !claimed.contains(m.key())) {
+                count++;
+            }
+        }
+        return count;
     }
 
     public int getTotalEntries() {

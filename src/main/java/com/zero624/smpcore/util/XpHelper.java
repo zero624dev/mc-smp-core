@@ -37,7 +37,8 @@ public final class XpHelper {
     }
 
     public static boolean consumeXpPoints(ServerPlayer player, int amount) {
-        if (amount <= 0) return true;
+        if (amount < 0) return false;
+        if (amount == 0) return true;
         int total = getTotalXpPoints(player);
         if (total < amount) return false;
         setTotalXpPoints(player, total - amount);

@@ -14,7 +14,9 @@ import com.zero624.smpcore.enchant.CustomEnchantHandler;
 import com.zero624.smpcore.enchant.CustomEnchantToggleService;
 import com.zero624.smpcore.enchant.EnchantCommands;
 import com.zero624.smpcore.enchant.EnchantSecurityHelper;
+import com.zero624.smpcore.enchant.XpMendingHandler;
 import com.zero624.smpcore.farming.CustomFarmingHandler;
+import com.zero624.smpcore.item.ShowItemCommands;
 import com.zero624.smpcore.item.SpecialItemHandlers;
 import com.zero624.smpcore.item.TicketCommands;
 import com.zero624.smpcore.menu.MenuCommands;
@@ -31,6 +33,10 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.HoverEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -69,6 +75,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
         dynamicShopService = new DynamicShopService(database, economyService, config);
         CustomEnchantToggleService.init(database);
         CustomEnchantHandler.register();
+        XpMendingHandler.register();
         CustomFarmingHandler.register();
 
         // Phase 3: Random Stunt Challenges (24) & Codex
@@ -79,7 +86,8 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
 
         // Register special item handlers AFTER ChallengeService so Random Death challenge #21 doesn't consume Keep-Inv tickets
         SpecialItemHandlers.registerUseItem(economyService, config);
-        SpecialItemHandlers.registerKeepInvTicket();
+        SpecialItemHandlers.registerKeepInvTicket(database);
+        TradeCommands.registerEvents();
 
         // Phase 4: Stock Market & Player Auction House
         stockService = new StockService(database, economyService, config);
@@ -103,6 +111,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             AuctionCommands.register(dispatcher, auctionService, economyService, config);
             TradeCommands.register(dispatcher, economyService, config);
             TicketCommands.register(dispatcher, economyService, config);
+            ShowItemCommands.register(dispatcher);
             MenuCommands.register(dispatcher, config, economyService, dynamicShopService, challengeService, codexService, stockService, auctionService);
         });
 
@@ -112,10 +121,39 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
         // Keep hunger/saturation when dying near spawn (including bed/anchor)
         SpawnDeathHungerHandler.register();
 
-        // Ensure player economy account exists on join
+        // Ensure player economy account exists on join, greet new players, and deliver offline AH notices
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             var player = handler.getPlayer();
-            economyService.ensureAccount(player.getUUID(), player.getName().getString());
+            boolean isNew = economyService.ensureAccount(player.getUUID(), player.getName().getString());
+            if (isNew) {
+                Component menuBtn = Component.literal("[/menu 통합 메뉴 열기]")
+                        .withStyle(style -> style
+                                .withColor(ChatFormatting.GREEN)
+                                .withBold(true)
+                                .withClickEvent(new ClickEvent.RunCommand("/menu"))
+                                .withHoverEvent(new HoverEvent.ShowText(Component.literal("클릭하여 SMP 서버 통합 메뉴를 엽니다"))));
+                player.sendSystemMessage(Component.literal("★ [SMP 서버] ")
+                        .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                        .append(Component.literal("환영합니다, " + player.getName().getString() + "님! ")
+                                .withStyle(ChatFormatting.WHITE))
+                        .append(Component.literal("초기 지원금 " + config.formatMoney(config.starterBalance))
+                                .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
+                        .append(Component.literal("가 지급되었습니다.").withStyle(ChatFormatting.WHITE)));
+                player.sendSystemMessage(Component.literal("  상점·인챈트 강화소·주식·도감·거래소 등 모든 기능: ")
+                        .withStyle(ChatFormatting.GRAY)
+                        .append(menuBtn));
+            }
+            auctionService.notifyPlayerOnJoin(player);
+        });
+
+        // Evict per-player in-memory caches on disconnect to keep heap bounded
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            var id = handler.getPlayer().getUUID();
+            economyService.evictCache(id);
+            stockService.evictCache(id);
+            EnchantSecurityHelper.onPlayerDisconnect(id);
+            XpMendingHandler.onPlayerDisconnect(id);
+            ShowItemCommands.onPlayerDisconnect(id);
         });
 
         // Unified server tick
@@ -125,10 +163,11 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             codexService.tick(server);
             stockService.tick(server);
             EnchantSecurityHelper.tick(server);
+            SpecialItemHandlers.tick(server);
         });
 
-        // Clean shutdown
-        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+        // Clean shutdown AFTER all players have disconnected and worlds are saved
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
             if (database != null) {
                 database.close();
             }

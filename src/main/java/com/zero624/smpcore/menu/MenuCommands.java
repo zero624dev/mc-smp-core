@@ -33,6 +33,14 @@ public final class MenuCommands {
                             return 1;
                         })
         );
-        dispatcher.register(Commands.literal("smp").redirect(menuNode));
+        dispatcher.register(
+                Commands.literal("smp")
+                        .executes(ctx -> {
+                            ServerPlayer sp = ctx.getSource().getPlayerOrException();
+                            new MainMenuGui(sp, config, economy, shop, challenges, codex, stocks, auction).open();
+                            return 1;
+                        })
+                        .redirect(menuNode)
+        );
     }
 }

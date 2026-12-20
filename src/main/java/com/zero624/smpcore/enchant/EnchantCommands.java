@@ -25,7 +25,15 @@ public final class EnchantCommands {
                                     return 1;
                                 }))
         );
-        dispatcher.register(Commands.literal("enchantshop").redirect(enhanceNode));
+        dispatcher.register(
+                Commands.literal("enchantshop")
+                        .executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayerOrException();
+                            new EnchantShopGui(player, economy, config).open();
+                            return 1;
+                        })
+                        .redirect(enhanceNode)
+        );
         dispatcher.register(
                 Commands.literal("enchanttoggle")
                         .executes(ctx -> {
@@ -33,6 +41,18 @@ public final class EnchantCommands {
                             new CustomEnchantToggleGui(player).open();
                             return 1;
                         })
+        );
+        dispatcher.register(
+                Commands.literal("mend")
+                        .executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayerOrException();
+                            return XpMendingHandler.mendHeldWithFeedback(player, config) ? 1 : 0;
+                        })
+                        .then(Commands.literal("all")
+                                .executes(ctx -> {
+                                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                    return XpMendingHandler.mendAllWithFeedback(player, config) ? 1 : 0;
+                                }))
         );
     }
 }

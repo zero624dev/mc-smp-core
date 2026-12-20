@@ -9,11 +9,15 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 
 public class DatabaseManager implements AutoCloseable {
     private final Path dbPath;
     private Connection connection;
     private final Object lock = new Object();
+    private int txDepth = 0;
+    private final List<Runnable> postCommitActions = new ArrayList<>();
 
     public DatabaseManager(Path dataDir) {
         this.dbPath = dataDir.resolve("smpcore.db");
@@ -35,6 +39,8 @@ public class DatabaseManager implements AutoCloseable {
             stmt.execute("PRAGMA synchronous = NORMAL;");
             stmt.execute("PRAGMA foreign_keys = ON;");
             stmt.execute("PRAGMA busy_timeout = 5000;");
+            stmt.execute("PRAGMA temp_store = MEMORY;");
+            stmt.execute("PRAGMA cache_size = -8000;");
         }
 
         createSchema();
@@ -99,24 +105,18 @@ public class DatabaseManager implements AutoCloseable {
                 ON shop_volume_history (item_id, cycle_timestamp DESC);
                 """);
 
-            // Phase 2: Gacha profiles & collection
             stmt.execute("""
-                CREATE TABLE IF NOT EXISTS gacha_profiles (
-                    uuid TEXT PRIMARY KEY,
-                    pity_count INTEGER NOT NULL DEFAULT 0,
-                    gacha_points INTEGER NOT NULL DEFAULT 0,
-                    total_pulls INTEGER NOT NULL DEFAULT 0,
-                    updated_at INTEGER NOT NULL
-                );
+                CREATE INDEX IF NOT EXISTS idx_shop_volume_time
+                ON shop_volume_history (cycle_timestamp DESC);
                 """);
 
+            // Persisted Keep-Inventory Ticket death snapshots (survives restarts/disconnects)
             stmt.execute("""
-                CREATE TABLE IF NOT EXISTS gacha_collection (
-                    uuid TEXT NOT NULL,
-                    item_id TEXT NOT NULL,
-                    count INTEGER NOT NULL DEFAULT 1,
-                    first_obtained_at INTEGER NOT NULL,
-                    PRIMARY KEY (uuid, item_id)
+                CREATE TABLE IF NOT EXISTS pending_keep_inv (
+                    uuid TEXT PRIMARY KEY,
+                    items_nbt TEXT NOT NULL,
+                    total_xp INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
                 );
                 """);
 
@@ -176,6 +176,11 @@ public class DatabaseManager implements AutoCloseable {
                 );
                 """);
 
+            stmt.execute("""
+                CREATE INDEX IF NOT EXISTS idx_stock_holdings_symbol
+                ON stock_holdings (symbol);
+                """);
+
             // Player-to-Player Auction House (/ah)
             stmt.execute("""
                 CREATE TABLE IF NOT EXISTS auction_listings (
@@ -188,6 +193,21 @@ public class DatabaseManager implements AutoCloseable {
                 );
                 """);
 
+            stmt.execute("""
+                CREATE INDEX IF NOT EXISTS idx_auction_seller
+                ON auction_listings (seller_uuid, created_at DESC, id DESC);
+                """);
+
+            stmt.execute("""
+                CREATE INDEX IF NOT EXISTS idx_auction_created
+                ON auction_listings (created_at DESC, id DESC);
+                """);
+
+            stmt.execute("""
+                CREATE INDEX IF NOT EXISTS idx_auction_price
+                ON auction_listings (price, id DESC);
+                """);
+
             // Per-player custom enchant ON/OFF toggles
             stmt.execute("""
                 CREATE TABLE IF NOT EXISTS custom_enchant_toggles (
@@ -195,6 +215,31 @@ public class DatabaseManager implements AutoCloseable {
                     enchant_key TEXT NOT NULL,
                     disabled INTEGER NOT NULL DEFAULT 1,
                     PRIMARY KEY (uuid, enchant_key)
+                );
+                """);
+
+            // Offline Auction House sale notifications (delivered on next join)
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS auction_notifications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    seller_uuid TEXT NOT NULL,
+                    buyer_name TEXT NOT NULL,
+                    item_name TEXT NOT NULL,
+                    net_amount INTEGER NOT NULL,
+                    fee INTEGER NOT NULL,
+                    sold_at INTEGER NOT NULL
+                );
+                """);
+
+            stmt.execute("""
+                CREATE INDEX IF NOT EXISTS idx_auction_notif_seller
+                ON auction_notifications (seller_uuid, sold_at ASC);
+                """);
+
+            // Per-player Stock News broadcast mute preferences
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS stock_muted (
+                    uuid TEXT PRIMARY KEY
                 );
                 """);
         }
@@ -210,16 +255,48 @@ public class DatabaseManager implements AutoCloseable {
         }
     }
 
-    public <T> T executeInTransaction(SqlFunction<Connection, T> action) {
+    /**
+     * Registers a cache-update callback to run strictly AFTER the current transaction commits.
+     * If rolled back, the callback is discarded. If not inside a transaction, runs immediately.
+     */
+    public void runAfterCommit(Runnable action) {
         synchronized (lock) {
+            if (txDepth > 0) {
+                postCommitActions.add(action);
+                return;
+            }
+        }
+        action.run();
+    }
+
+    public <T> T executeInTransaction(SqlFunction<Connection, T> action) {
+        List<Runnable> committedCallbacks = null;
+        T result;
+        synchronized (lock) {
+            // Re-entrant nested call participates in the active outer transaction without premature commit
+            if (txDepth > 0) {
+                txDepth++;
+                try {
+                    return action.apply(connection);
+                } catch (SQLException e) {
+                    throw new RuntimeException("Nested database transaction failed", e);
+                } finally {
+                    txDepth--;
+                }
+            }
             try {
                 boolean prevAutoCommit = connection.getAutoCommit();
                 connection.setAutoCommit(false);
+                txDepth = 1;
+                postCommitActions.clear();
                 try {
-                    T result = action.apply(connection);
+                    result = action.apply(connection);
                     connection.commit();
-                    return result;
+                    if (!postCommitActions.isEmpty()) {
+                        committedCallbacks = new ArrayList<>(postCommitActions);
+                    }
                 } catch (Throwable t) {
+                    postCommitActions.clear();
                     try {
                         connection.rollback();
                     } catch (SQLException rollbackEx) {
@@ -230,12 +307,20 @@ public class DatabaseManager implements AutoCloseable {
                     }
                     throw new RuntimeException("Database transaction failed", t);
                 } finally {
+                    postCommitActions.clear();
+                    txDepth = 0;
                     connection.setAutoCommit(prevAutoCommit);
                 }
             } catch (SQLException e) {
                 throw new RuntimeException("Database transaction setup failed", e);
             }
         }
+        if (committedCallbacks != null) {
+            for (Runnable cb : committedCallbacks) {
+                cb.run();
+            }
+        }
+        return result;
     }
 
     @Override

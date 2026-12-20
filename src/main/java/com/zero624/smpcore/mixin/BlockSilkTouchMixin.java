@@ -2,6 +2,7 @@ package com.zero624.smpcore.mixin;
 
 import com.zero624.smpcore.enchant.SilkTouchContext;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -11,6 +12,7 @@ import net.minecraft.world.item.ItemInstance;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -70,13 +72,15 @@ public abstract class BlockSilkTouchMixin {
         if (player == null || player.isShiftKeyDown() || tool.isEmpty()) {
             return tool;
         }
-        if (level.getBlockState(pos).is(Blocks.ENDER_CHEST)) {
-            return tool;
-        }
         return stripSilkTouchIfFortunePresent(level, tool);
     }
 
     private static ItemStack stripSilkTouchIfFortunePresent(ServerLevel level, ItemStack stack) {
+        // Fast-exit: a tool cannot have BOTH Silk Touch and Fortune unless it has at least 2 enchantments
+        ItemEnchantments enchants = stack.get(DataComponents.ENCHANTMENTS);
+        if (enchants == null || enchants.size() < 2) {
+            return stack;
+        }
         var registry = level.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
         var silkOpt = registry.get(Enchantments.SILK_TOUCH);
         var fortuneOpt = registry.get(Enchantments.FORTUNE);

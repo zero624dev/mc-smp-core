@@ -19,8 +19,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class StockService {
     public record StockState(long currentPrice, long previousPrice, String lastNews) {
@@ -30,8 +32,14 @@ public class StockService {
         }
     }
 
-    public record Holding(int shares, long avgBuyPrice) {}
-    public record SellStockResult(int sharesSold, long grossAmount, long feeBurned, long netAmount) {}
+    public record Holding(long shares, long avgBuyPrice) {}
+
+    public enum BuyStatus { SUCCESS, INSUFFICIENT_FUNDS, MAX_SHARES_EXCEEDED, INVALID_AMOUNT }
+    public record BuyStockResult(BuyStatus status, long sharesBought, long unitPrice, long totalCost) {}
+    public record SellStockResult(long sharesSold, long grossAmount, long feeBurned, long netAmount) {}
+
+    private record SplitOutcome(long finalPrice, long adjustedPreviousPrice) {}
+    private record MergeRefund(UUID uuid, long netRefund, long feeBurned) {}
 
     private final DatabaseManager db;
     private final EconomyService economy;
@@ -41,6 +49,9 @@ public class StockService {
     private final List<StockDef> catalog = new ArrayList<>();
     private final Map<String, StockDef> bySymbol = new LinkedHashMap<>();
     private final Map<String, StockState> states = new ConcurrentHashMap<>();
+    private final Map<UUID, Map<String, Holding>> holdingsCache = new ConcurrentHashMap<>();
+    private final Set<UUID> mutedNewsPlayers = ConcurrentHashMap.newKeySet();
+    private final AtomicLong marketVersion = new AtomicLong(0);
 
     private long ticksUntilNextCycle;
 
@@ -50,6 +61,57 @@ public class StockService {
         this.config = config;
         this.ticksUntilNextCycle = cycleTicks();
         registerDefaultStocks();
+        loadMutedPlayers();
+    }
+
+    public void evictCache(UUID uuid) {
+        holdingsCache.remove(uuid);
+    }
+
+    public boolean isNewsMuted(UUID uuid) {
+        return mutedNewsPlayers.contains(uuid);
+    }
+
+    public boolean toggleNewsMute(ServerPlayer player) {
+        UUID id = player.getUUID();
+        boolean nowMuted;
+        if (mutedNewsPlayers.remove(id)) {
+            nowMuted = false;
+        } else {
+            mutedNewsPlayers.add(id);
+            nowMuted = true;
+        }
+        db.execute(conn -> {
+            if (nowMuted) {
+                try (PreparedStatement ps = conn.prepareStatement("INSERT OR IGNORE INTO stock_muted (uuid) VALUES (?)")) {
+                    ps.setString(1, id.toString());
+                    ps.executeUpdate();
+                }
+            } else {
+                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM stock_muted WHERE uuid = ?")) {
+                    ps.setString(1, id.toString());
+                    ps.executeUpdate();
+                }
+            }
+            return null;
+        });
+        return nowMuted;
+    }
+
+    private void loadMutedPlayers() {
+        db.execute(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement("SELECT uuid FROM stock_muted");
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    mutedNewsPlayers.add(UUID.fromString(rs.getString("uuid")));
+                }
+            }
+            return null;
+        });
+    }
+
+    public long getMarketVersion() {
+        return marketVersion.get();
     }
 
     private long cycleTicks() {
@@ -72,7 +134,7 @@ public class StockService {
     }
 
     public void loadOrInitStocks() {
-        db.executeInTransaction(conn -> {
+        Map<String, StockState> staged = db.executeInTransaction(conn -> {
             Map<String, StockState> loaded = new HashMap<>();
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT symbol, current_price, previous_price, last_news FROM stocks");
@@ -87,6 +149,7 @@ public class StockService {
             }
 
             long now = Instant.now().getEpochSecond();
+            Map<String, StockState> resultMap = new HashMap<>();
             for (StockDef def : catalog) {
                 for (StockProductMode mode : StockProductMode.values()) {
                     String sym = mode.symbolFor(def.symbol());
@@ -107,11 +170,13 @@ public class StockService {
                             ins.executeUpdate();
                         }
                     }
-                    states.put(sym, st);
+                    resultMap.put(sym, st);
                 }
             }
-            return null;
+            return resultMap;
         });
+        states.clear();
+        states.putAll(staged);
         SmpCoreMod.LOGGER.info("Stock market initialized with {} base stocks ({} total products with inverse/leverage).",
                 catalog.size(), catalog.size() * StockProductMode.values().length);
     }
@@ -125,16 +190,20 @@ public class StockService {
     }
 
     public void refreshMarket(MinecraftServer server) {
-        // Pick 1 featured news stock (bullish or bearish)
+        // Pick 1 featured news stock (symmetric bullish or bearish)
         StockDef newsTarget = catalog.get(random.nextInt(catalog.size()));
         boolean bullishNews = random.nextBoolean();
         String headline = buildNewsHeadline(newsTarget, bullishNews);
 
-        db.executeInTransaction(conn -> {
-            long now = Instant.now().getEpochSecond();
-            long oneHourAgo = now - Math.max(60L, config.stockCycleMinutes * 60L);
+        List<Component> splitBroadcasts = new ArrayList<>();
+        Map<UUID, List<Component>> personalRefundNotices = new HashMap<>();
 
-            // Aggregate recent shop volume by category
+        Map<String, StockState> stagedStates = db.executeInTransaction(conn -> {
+            Map<String, StockState> nextStates = new HashMap<>();
+            long now = Instant.now().getEpochSecond();
+            long oneHourAgo = now - 3600L; // Rolling 1-hour window
+
+            // Aggregate recent shop volume by category (VOLATILITY-ONLY link — zero directional bias!)
             Map<String, Long> volumeByCat = new HashMap<>();
             try (PreparedStatement ps = conn.prepareStatement("""
                     SELECT category, SUM(volume) AS total_vol
@@ -152,37 +221,41 @@ public class StockService {
 
             for (StockDef def : catalog) {
                 StockState old = states.getOrDefault(def.symbol(), new StockState(def.basePrice(), def.basePrice(), ""));
-                double reverted = old.currentPrice() * 0.85 + def.basePrice() * 0.15;
 
-                // Shop volume influence (+0% to +8% boost when sector is actively traded)
+                // Volatility-only linkage: active shop trading widens swings symmetrically (up OR down, 0% directional edge)
                 long sectorVol = volumeByCat.getOrDefault(def.linkedCategory(), 0L);
-                double volumeBoost = Math.min(0.08, sectorVol * 0.00015);
+                double volMultiplier = 1.0 + Math.min(0.45, sectorVol * 0.00015);
 
-                // Random market swing
-                double swing = ((random.nextDouble() * 2.0) - 1.0) * def.volatility();
+                // Strictly capped log-space mean pull (<= +/-0.8% base, <= +/-1.6% at 2x leverage — always below 4% sell fee)
+                double meanPull = Math.clamp(Math.log((double) def.basePrice() / Math.max(1L, old.currentPrice())) * 0.005, -0.008, 0.008);
+                double swing = meanPull + ((random.nextDouble() * 2.0) - 1.0) * (def.volatility() * volMultiplier);
 
-                // News catalyst
-                String news = old.lastNews();
+                // Symmetric news catalyst (+11% / -11%)
+                String news;
                 if (def.symbol().equals(newsTarget.symbol())) {
-                    swing += bullishNews ? 0.12 : -0.11;
+                    swing += bullishNews ? 0.11 : -0.11;
                     news = headline;
-                } else if (sectorVol > 200) {
-                    news = "상점 거래량 급증(" + sectorVol + "건)으로 거래 활발";
+                } else if (sectorVol > 500) {
+                    news = "상점 거래량 급증(" + sectorVol + "건)으로 변동성 확대";
                 } else {
                     news = "보합권 등락 지속";
                 }
 
-                // No hard upper/lower cap — extreme prices trigger stock split / reverse split
-                long nextPrice = Math.max(1L, Math.round(reverted * (1.0 + swing + volumeBoost)));
+                // Clamp single-cycle base move symmetrically to [-35%, +35%]
+                double clampedMove = Math.max(-0.35, Math.min(0.35, swing));
+                long nextPrice = Math.max(1L, Math.round(old.currentPrice() * (1.0 + clampedMove)));
 
                 double baseMoveRatio = old.currentPrice() > 0
                         ? (double) (nextPrice - old.currentPrice()) / old.currentPrice()
                         : 0.0;
 
                 // Check 2:1 Stock Split or 1:2 Reverse Split for base stock
-                long finalBasePrice = applySplitOrMerge(conn, server, def.symbol(), def.name(), def.basePrice(), nextPrice, now);
-                StockState next = new StockState(finalBasePrice, old.currentPrice(), news);
-                states.put(def.symbol(), next);
+                SplitOutcome baseSplit = applySplitOrMerge(
+                        conn, def.symbol(), def.name(), def.basePrice(), nextPrice, old.currentPrice(),
+                        now, splitBroadcasts, personalRefundNotices
+                );
+                StockState next = new StockState(baseSplit.finalPrice(), baseSplit.adjustedPreviousPrice(), news);
+                nextStates.put(def.symbol(), next);
 
                 try (PreparedStatement upd = conn.prepareStatement("""
                         UPDATE stocks
@@ -197,19 +270,22 @@ public class StockService {
                     upd.executeUpdate();
                 }
 
-                // Update Inverse (-1x), Leverage (2x), and Inverse Leverage (-2x) products based on base % move
+                // Update Inverse (-1x), Leverage (2x), and Inverse Leverage (-2x) products with symmetric caps
                 for (StockProductMode mode : StockProductMode.values()) {
                     if (mode == StockProductMode.NORMAL) continue;
                     String derivSym = mode.symbolFor(def.symbol());
                     String derivName = def.name() + " " + mode.label();
                     StockState oldDeriv = states.getOrDefault(derivSym, new StockState(def.basePrice(), def.basePrice(), ""));
-                    double derivMove = Math.max(-0.85, baseMoveRatio * mode.multiplier());
+                    double derivMove = Math.max(-0.55, Math.min(0.55, baseMoveRatio * mode.multiplier()));
                     long rawDerivPrice = Math.max(1L, Math.round(oldDeriv.currentPrice() * (1.0 + derivMove)));
-                    long nextDerivPrice = applySplitOrMerge(conn, server, derivSym, derivName, def.basePrice(), rawDerivPrice, now);
+                    SplitOutcome derivSplit = applySplitOrMerge(
+                            conn, derivSym, derivName, def.basePrice(), rawDerivPrice, oldDeriv.currentPrice(),
+                            now, splitBroadcasts, personalRefundNotices
+                    );
                     String derivNews = String.format("기초종목 %+.1f%% → %+.1f%% 반영", baseMoveRatio * 100.0, derivMove * 100.0);
 
-                    StockState nextDeriv = new StockState(nextDerivPrice, oldDeriv.currentPrice(), derivNews);
-                    states.put(derivSym, nextDeriv);
+                    StockState nextDeriv = new StockState(derivSplit.finalPrice(), derivSplit.adjustedPreviousPrice(), derivNews);
+                    nextStates.put(derivSym, nextDeriv);
 
                     try (PreparedStatement updD = conn.prepareStatement("""
                             UPDATE stocks
@@ -225,10 +301,17 @@ public class StockService {
                     }
                 }
             }
-            return null;
+            return nextStates;
         });
 
+        // Apply staged in-memory state updates ONLY AFTER SQLite commit succeeds
+        states.putAll(stagedStates);
+        if (!splitBroadcasts.isEmpty()) {
+            holdingsCache.clear();
+        }
+
         ticksUntilNextCycle = cycleTicks();
+        marketVersion.incrementAndGet();
 
         if (server != null) {
             StockState ns = getState(newsTarget);
@@ -238,37 +321,83 @@ public class StockService {
                     .append(Component.literal(String.format("(%s: %s, %+.1f%%)",
                             newsTarget.name(), config.formatMoney(ns.currentPrice()), ns.changePercent()))
                             .withStyle(ns.changePercent() >= 0 ? ChatFormatting.GREEN : ChatFormatting.RED));
-            server.getPlayerList().broadcastSystemMessage(msg, false);
+            for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+                if (!mutedNewsPlayers.contains(sp.getUUID())) {
+                    sp.sendSystemMessage(msg);
+                }
+            }
+
+            for (Component splitMsg : splitBroadcasts) {
+                for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+                    if (!mutedNewsPlayers.contains(sp.getUUID())) {
+                        sp.sendSystemMessage(splitMsg);
+                    }
+                }
+            }
+            for (Map.Entry<UUID, List<Component>> entry : personalRefundNotices.entrySet()) {
+                ServerPlayer sp = server.getPlayerList().getPlayer(entry.getKey());
+                if (sp != null) {
+                    for (Component notice : entry.getValue()) {
+                        sp.sendSystemMessage(notice);
+                    }
+                }
+            }
         }
     }
 
-    public boolean buyShares(ServerPlayer player, StockDef def, StockProductMode mode, int quantity) {
-        if (quantity <= 0) return false;
+    public BuyStockResult buyShares(ServerPlayer player, StockDef def, StockProductMode mode, long quantity) {
+        if (quantity <= 0) {
+            return new BuyStockResult(BuyStatus.INVALID_AMOUNT, 0L, 0L, 0L);
+        }
         String sym = mode.symbolFor(def.symbol());
         long price = getState(def, mode).currentPrice();
-        long totalCost = price * quantity;
+        long maxShares = Math.max(1L, config.stockMaxSharesPerSymbol);
 
-        boolean paid = economy.withdraw(player.getUUID(), player.getName().getString(), totalCost,
-                "STOCK_BUY:" + sym + "x" + quantity);
-        if (!paid) return false;
+        long totalCost;
+        try {
+            totalCost = Math.multiplyExact(price, quantity);
+        } catch (ArithmeticException e) {
+            return new BuyStockResult(BuyStatus.INVALID_AMOUNT, 0L, price, 0L);
+        }
+        if (totalCost <= 0) {
+            return new BuyStockResult(BuyStatus.INVALID_AMOUNT, 0L, price, 0L);
+        }
 
-        db.executeInTransaction(conn -> {
-            int oldShares = 0;
-            long oldAvg = 0;
+        // Single atomic transaction: check share cap + withdraw Gold + update holdings
+        return db.executeInTransaction(conn -> {
+            long oldShares = 0L;
+            long oldAvg = 0L;
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT shares, avg_buy_price FROM stock_holdings WHERE uuid = ? AND symbol = ?")) {
                 ps.setString(1, player.getUUID().toString());
                 ps.setString(2, sym);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
-                        oldShares = rs.getInt("shares");
+                        oldShares = rs.getLong("shares");
                         oldAvg = rs.getLong("avg_buy_price");
                     }
                 }
             }
-            int newShares = oldShares + quantity;
-            long newAvg = Math.round(((double) oldShares * oldAvg + (double) quantity * price) / newShares);
 
+            long newShares;
+            try {
+                newShares = Math.addExact(oldShares, quantity);
+            } catch (ArithmeticException e) {
+                return new BuyStockResult(BuyStatus.MAX_SHARES_EXCEEDED, 0L, price, 0L);
+            }
+            if (newShares > maxShares) {
+                return new BuyStockResult(BuyStatus.MAX_SHARES_EXCEEDED, 0L, price, 0L);
+            }
+
+            boolean paid = economy.withdrawInTx(
+                    conn, player.getUUID(), player.getName().getString(), totalCost,
+                    "STOCK_BUY:" + sym + "x" + quantity
+            );
+            if (!paid) {
+                return new BuyStockResult(BuyStatus.INSUFFICIENT_FUNDS, 0L, price, totalCost);
+            }
+
+            long newAvg = Math.max(1L, Math.round(((double) oldShares * oldAvg + (double) quantity * price) / newShares));
             try (PreparedStatement up = conn.prepareStatement("""
                     INSERT INTO stock_holdings (uuid, symbol, shares, avg_buy_price)
                     VALUES (?, ?, ?, ?)
@@ -278,33 +407,46 @@ public class StockService {
                     """)) {
                 up.setString(1, player.getUUID().toString());
                 up.setString(2, sym);
-                up.setInt(3, newShares);
+                up.setLong(3, newShares);
                 up.setLong(4, newAvg);
                 up.executeUpdate();
             }
-            return null;
+            db.runAfterCommit(() -> holdingsCache.remove(player.getUUID()));
+            return new BuyStockResult(BuyStatus.SUCCESS, quantity, price, totalCost);
         });
-        return true;
     }
 
-    public SellStockResult sellShares(ServerPlayer player, StockDef def, StockProductMode mode, int requestedQty) {
+    public SellStockResult sellShares(ServerPlayer player, StockDef def, StockProductMode mode, long requestedQty) {
         if (requestedQty <= 0) return new SellStockResult(0, 0, 0, 0);
         String sym = mode.symbolFor(def.symbol());
+        long unitPrice = getState(def, mode).currentPrice();
 
-        int sold = db.executeInTransaction(conn -> {
-            int owned = 0;
+        // Single atomic transaction: deduct shares + deposit net proceeds
+        return db.executeInTransaction(conn -> {
+            long owned = 0L;
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT shares FROM stock_holdings WHERE uuid = ? AND symbol = ?")) {
                 ps.setString(1, player.getUUID().toString());
                 ps.setString(2, sym);
                 try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) owned = rs.getInt("shares");
+                    if (rs.next()) owned = rs.getLong("shares");
                 }
             }
-            int toSell = Math.min(owned, requestedQty);
-            if (toSell <= 0) return 0;
+            long toSell = Math.min(owned, requestedQty);
+            if (toSell <= 0) return new SellStockResult(0, 0, 0, 0);
 
-            int remaining = owned - toSell;
+            // Prevent silently destroying excess shares if unitPrice * toSell would overflow Long.MAX_VALUE
+            if (unitPrice > 0 && toSell > Long.MAX_VALUE / unitPrice) {
+                toSell = Math.max(1L, Long.MAX_VALUE / unitPrice);
+            }
+            long gross = Math.multiplyExact(unitPrice, toSell);
+            double feeRate = Math.max(0.0, config.stockSellFeeRate);
+            long fee = feeRate <= 0.0
+                    ? 0L
+                    : Math.min(gross, Math.max(1L, Math.round(gross * feeRate)));
+            long net = Math.max(0L, gross - fee);
+
+            long remaining = owned - toSell;
             if (remaining <= 0) {
                 try (PreparedStatement del = conn.prepareStatement(
                         "DELETE FROM stock_holdings WHERE uuid = ? AND symbol = ?")) {
@@ -315,44 +457,38 @@ public class StockService {
             } else {
                 try (PreparedStatement upd = conn.prepareStatement(
                         "UPDATE stock_holdings SET shares = ? WHERE uuid = ? AND symbol = ?")) {
-                    upd.setInt(1, remaining);
+                    upd.setLong(1, remaining);
                     upd.setString(2, player.getUUID().toString());
                     upd.setString(3, sym);
                     upd.executeUpdate();
                 }
             }
-            return toSell;
+
+            if (net > 0) {
+                economy.depositInTx(
+                        conn, player.getUUID(), player.getName().getString(), net,
+                        "STOCK_SELL:" + sym + "x" + toSell + ":fee=" + fee
+                );
+            }
+            db.runAfterCommit(() -> holdingsCache.remove(player.getUUID()));
+            return new SellStockResult(toSell, gross, fee, net);
         });
-
-        if (sold <= 0) {
-            return new SellStockResult(0, 0, 0, 0);
-        }
-
-        long gross = getState(def, mode).currentPrice() * sold;
-        long fee = Math.max(1L, Math.round(gross * config.stockSellFeeRate));
-        long net = Math.max(0L, gross - fee);
-
-        if (net > 0) {
-            economy.deposit(player.getUUID(), player.getName().getString(), net,
-                    "STOCK_SELL:" + sym + "x" + sold + ":fee=" + fee);
-        }
-        return new SellStockResult(sold, gross, fee, net);
     }
 
     public Map<String, Holding> getHoldings(UUID uuid) {
-        return db.execute(conn -> {
+        return holdingsCache.computeIfAbsent(uuid, id -> db.execute(conn -> {
             Map<String, Holding> map = new HashMap<>();
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT symbol, shares, avg_buy_price FROM stock_holdings WHERE uuid = ?")) {
-                ps.setString(1, uuid.toString());
+                ps.setString(1, id.toString());
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
-                        map.put(rs.getString("symbol"), new Holding(rs.getInt("shares"), rs.getLong("avg_buy_price")));
+                        map.put(rs.getString("symbol"), new Holding(rs.getLong("shares"), rs.getLong("avg_buy_price")));
                     }
                 }
             }
-            return map;
-        });
+            return Map.copyOf(map);
+        }));
     }
 
     public Map<UUID, Long> getAllPortfolioValues() {
@@ -364,10 +500,22 @@ public class StockService {
                 while (rs.next()) {
                     UUID uid = UUID.fromString(rs.getString("uuid"));
                     String sym = rs.getString("symbol");
-                    int shares = rs.getInt("shares");
+                    long shares = rs.getLong("shares");
                     StockState st = states.get(sym);
                     if (st != null && shares > 0) {
-                        values.merge(uid, st.currentPrice() * shares, Long::sum);
+                        long val;
+                        try {
+                            val = Math.multiplyExact(st.currentPrice(), shares);
+                        } catch (ArithmeticException e) {
+                            val = Long.MAX_VALUE;
+                        }
+                        values.merge(uid, val, (a, b) -> {
+                            try {
+                                return Math.addExact(a, b);
+                            } catch (ArithmeticException e) {
+                                return Long.MAX_VALUE;
+                            }
+                        });
                     }
                 }
             }
@@ -388,14 +536,16 @@ public class StockService {
 
     public List<StockDef> getCatalog() { return catalog; }
 
-    private long applySplitOrMerge(
+    private SplitOutcome applySplitOrMerge(
             java.sql.Connection conn,
-            MinecraftServer server,
             String symbol,
             String displayName,
             long basePrice,
             long candidatePrice,
-            long now
+            long oldPrice,
+            long now,
+            List<Component> broadcasts,
+            Map<UUID, List<Component>> personalNotices
     ) throws java.sql.SQLException {
         long splitThreshold = basePrice * 5L;
         long mergeThreshold = Math.max(20L, Math.round(basePrice * 0.2));
@@ -403,76 +553,101 @@ public class StockService {
         // 2:1 Stock Split when price >= 5x base price
         if (candidatePrice >= splitThreshold) {
             long newPrice = Math.max(1L, Math.round(candidatePrice / 2.0));
+            long adjustedPrev = Math.max(1L, Math.round(oldPrice / 2.0));
+            long maxSafeSplitShares = Long.MAX_VALUE / 4L;
             try (PreparedStatement ps = conn.prepareStatement(
-                    "UPDATE stock_holdings SET shares = shares * 2, avg_buy_price = MAX(1, avg_buy_price / 2) WHERE symbol = ?")) {
-                ps.setString(1, symbol);
+                    "UPDATE stock_holdings SET shares = CASE WHEN shares > ? THEN ? ELSE shares * 2 END, avg_buy_price = MAX(1, avg_buy_price / 2) WHERE symbol = ?")) {
+                ps.setLong(1, maxSafeSplitShares);
+                ps.setLong(2, maxSafeSplitShares * 2L);
+                ps.setString(3, symbol);
                 ps.executeUpdate();
             }
-            return newPrice;
+            broadcasts.add(Component.literal("[증시 공시] ")
+                    .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                    .append(Component.literal(displayName + " [" + symbol + "] ").withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
+                    .append(Component.literal("2:1 액면 분할 실행! (주가 " + config.formatMoney(candidatePrice)
+                            + " → " + config.formatMoney(newPrice) + ", 보유 수량 2배)")
+                            .withStyle(ChatFormatting.GREEN)));
+            return new SplitOutcome(newPrice, adjustedPrev);
         }
 
-        // 1:2 Reverse Split (Merge) when price <= 0.2x base price (or <= 20G)
-        if (candidatePrice <= mergeThreshold) {
-            long newPrice = candidatePrice * 2L;
-            List<String[]> refunds = new ArrayList<>();
+        // 1:2 Reverse Split (Merge) when price <= 0.2x base price (or <= 20G); repeat if steep derivative drop stays <= threshold
+        long curPrice = candidatePrice;
+        long curPrev = oldPrice;
+        int merges = 0;
+        while (curPrice <= mergeThreshold && merges < 3) {
+            merges++;
+            long beforePrice = curPrice;
+            long newPrice = curPrice * 2L;
+            long adjustedPrev = Math.min(Long.MAX_VALUE / 2L, curPrev) * 2L;
+            List<MergeRefund> refunds = new ArrayList<>();
             try (PreparedStatement sel = conn.prepareStatement(
                     "SELECT uuid, shares, avg_buy_price FROM stock_holdings WHERE symbol = ?")) {
                 sel.setString(1, symbol);
                 try (ResultSet rs = sel.executeQuery()) {
                     while (rs.next()) {
-                        String uid = rs.getString("uuid");
-                        int shares = rs.getInt("shares");
+                        String uidStr = rs.getString("uuid");
+                        long shares = rs.getLong("shares");
                         long avg = rs.getLong("avg_buy_price");
-                        int newShares = shares / 2;
-                        int remainder = shares % 2;
+                        long newShares = shares / 2L;
+                        long remainder = shares % 2L;
                         if (newShares <= 0) {
                             try (PreparedStatement del = conn.prepareStatement(
                                     "DELETE FROM stock_holdings WHERE uuid = ? AND symbol = ?")) {
-                                del.setString(1, uid);
+                                del.setString(1, uidStr);
                                 del.setString(2, symbol);
                                 del.executeUpdate();
                             }
                         } else {
                             try (PreparedStatement upd = conn.prepareStatement(
                                     "UPDATE stock_holdings SET shares = ?, avg_buy_price = ? WHERE uuid = ? AND symbol = ?")) {
-                                upd.setInt(1, newShares);
-                                upd.setLong(2, avg * 2L);
-                                upd.setString(3, uid);
+                                upd.setLong(1, newShares);
+                                upd.setLong(2, Math.min(Long.MAX_VALUE / 2L, avg) * 2L);
+                                upd.setString(3, uidStr);
                                 upd.setString(4, symbol);
                                 upd.executeUpdate();
                             }
                         }
                         if (remainder > 0) {
-                            refunds.add(new String[]{uid, String.valueOf(candidatePrice * remainder)});
+                            long gross = beforePrice * remainder;
+                            double feeRate = Math.max(0.0, config.stockSellFeeRate);
+                            long fee = Math.min(gross, Math.max(0L, Math.round(gross * feeRate)));
+                            long net = Math.max(0L, gross - fee);
+                            refunds.add(new MergeRefund(UUID.fromString(uidStr), net, fee));
                         }
                     }
                 }
             }
-            for (String[] r : refunds) {
-                long refundAmt = Long.parseLong(r[1]);
-                try (PreparedStatement balUpd = conn.prepareStatement(
-                        "UPDATE accounts SET balance = balance + ?, updated_at = ? WHERE uuid = ?")) {
-                    balUpd.setLong(1, refundAmt);
-                    balUpd.setLong(2, now);
-                    balUpd.setString(3, r[0]);
-                    balUpd.executeUpdate();
-                }
-                try (PreparedStatement led = conn.prepareStatement(
-                        "INSERT INTO economy_ledger (uuid, delta, balance_after, reason, created_at) " +
-                                "VALUES (?, ?, (SELECT balance FROM accounts WHERE uuid = ?), ?, ?)")) {
-                    led.setString(1, r[0]);
-                    led.setLong(2, refundAmt);
-                    led.setString(3, r[0]);
-                    led.setString(4, "STOCK_MERGE_ODD_REFUND:" + symbol);
-                    led.setLong(5, now);
-                    led.executeUpdate();
+            for (MergeRefund r : refunds) {
+                if (r.netRefund() > 0) {
+                    // Pass null name so existing player usernames in accounts table are preserved
+                    economy.depositInTx(conn, r.uuid(), null, r.netRefund(),
+                            "STOCK_MERGE_ODD_REFUND:" + symbol + ":fee=" + r.feeBurned());
+                    personalNotices.computeIfAbsent(r.uuid(), k -> new ArrayList<>())
+                            .add(Component.literal("[주식 병합 정산] ")
+                                    .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                                    .append(Component.literal(displayName + " 1:2 병합으로 단주 1주가 현금 정산되었습니다: ")
+                                            .withStyle(ChatFormatting.WHITE))
+                                    .append(Component.literal("+" + config.formatMoney(r.netRefund()))
+                                            .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD)));
                 }
             }
-            return newPrice;
+            broadcasts.add(Component.literal("[증시 공시] ")
+                    .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                    .append(Component.literal(displayName + " [" + symbol + "] ").withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
+                    .append(Component.literal("1:2 액면 병합 실행! (주가 " + config.formatMoney(beforePrice)
+                            + " → " + config.formatMoney(newPrice) + ", 단주는 현금 정산)")
+                            .withStyle(ChatFormatting.RED)));
+            curPrice = newPrice;
+            curPrev = adjustedPrev;
+        }
+        if (merges > 0) {
+            return new SplitOutcome(curPrice, curPrev);
         }
 
-        return candidatePrice;
+        return new SplitOutcome(candidatePrice, oldPrice);
     }
+
     public StockState getState(StockDef def) {
         return getState(def, StockProductMode.NORMAL);
     }

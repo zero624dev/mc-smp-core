@@ -104,6 +104,15 @@ public final class ChallengeCommands {
                                     return 1;
                                 })
                                 .then(Commands.argument("id", StringArgument.word())
+                                        .suggests((ctx, builder) -> {
+                                            String rem = builder.getRemainingLowerCase();
+                                            for (ChallengeType t : ChallengeType.values()) {
+                                                if (t.id().startsWith(rem)) {
+                                                    builder.suggest(t.id(), Component.literal("[" + t.theme() + "] " + t.title()));
+                                                }
+                                            }
+                                            return builder.buildFuture();
+                                        })
                                         .executes(ctx -> {
                                             String id = StringArgument.getString(ctx, "id");
                                             ChallengeType type = ChallengeType.byId(id);
