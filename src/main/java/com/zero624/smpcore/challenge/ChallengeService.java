@@ -14,6 +14,12 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.numbers.BlankFormat;
+import net.minecraft.network.chat.numbers.FixedFormat;
+import net.minecraft.network.protocol.game.ClientboundResetScorePacket;
+import net.minecraft.network.protocol.game.ClientboundSetDisplayObjectivePacket;
+import net.minecraft.network.protocol.game.ClientboundSetObjectivePacket;
+import net.minecraft.network.protocol.game.ClientboundSetScorePacket;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerBossEvent;
@@ -23,6 +29,10 @@ import net.minecraft.stats.Stats;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.BossEvent;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.scores.DisplaySlot;
+import net.minecraft.world.scores.Objective;
+import net.minecraft.world.scores.Scoreboard;
+import net.minecraft.world.scores.criteria.ObjectiveCriteria;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.effect.MobEffects;
@@ -55,6 +65,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
@@ -104,6 +115,20 @@ public class ChallengeService {
 
     private final Map<UUID, ServerBossEvent> playerBossBars = new HashMap<>();
     private final Map<UUID, ServerPlayer> bossBarOwners = new HashMap<>();
+
+    // Per-player packet-only Scoreboard Sidebar for live challenge rankings (never pollutes scoreboard.dat or ActionBar)
+    private static final String SIDEBAR_OBJ_NAME = "smpcore_ch";
+    private final Scoreboard dummyScoreboard = new Scoreboard();
+    private final Objective sidebarObjective = new Objective(
+            dummyScoreboard,
+            SIDEBAR_OBJ_NAME,
+            ObjectiveCriteria.DUMMY,
+            Component.literal("★ 챌린지 순위 ★").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
+            ObjectiveCriteria.RenderType.INTEGER,
+            false,
+            BlankFormat.INSTANCE
+    );
+    private final Map<UUID, ServerPlayer> sidebarOwners = new HashMap<>();
 
     private static final List<Item> TREASURE_POOL = List.of(
             Items.CAKE, Items.CLOCK, Items.COMPASS, Items.SPYGLASS, Items.GOLDEN_APPLE,
@@ -811,27 +836,6 @@ public class ChallengeService {
         float progress = Math.clamp(phaseTicksRemaining / totalTicks, 0f, 1f);
 
         List<Map.Entry<UUID, Double>> top3 = getCurrentTopScores(3);
-        Component top3Overlay;
-        if (top3.isEmpty()) {
-            top3Overlay = Component.literal("TOP 3: 기록 대기 중").withStyle(ChatFormatting.GRAY);
-        } else {
-            var builder = Component.empty();
-            ChatFormatting[] rankColors = {ChatFormatting.GOLD, ChatFormatting.YELLOW, ChatFormatting.AQUA};
-            for (int i = 0; i < top3.size(); i++) {
-                if (i > 0) {
-                    builder.append(Component.literal("  |  ").withStyle(ChatFormatting.DARK_GRAY));
-                }
-                UUID uid = top3.get(i).getKey();
-                double val = formatDisplayScore(top3.get(i).getValue());
-                builder.append(Component.literal((i + 1) + "위 ")
-                        .withStyle(rankColors[i], ChatFormatting.BOLD))
-                        .append(Component.literal(participantNames.getOrDefault(uid, "?"))
-                                .withStyle(ChatFormatting.WHITE))
-                        .append(Component.literal(String.format("(%.1f%s)", val, currentType.unit()))
-                                .withStyle(ChatFormatting.GRAY));
-            }
-            top3Overlay = builder;
-        }
 
         List<ServerPlayer> players = server.getPlayerList().getPlayers();
         for (ServerPlayer sp : players) {
@@ -852,15 +856,91 @@ public class ChallengeService {
 
             getOrRefreshBossBar(sp, title, BossEvent.BossBarColor.GREEN, progress);
 
-            // Live TOP 3 in ActionBar (above hotbar) so BossBar stays short & clean
-            sp.sendOverlayMessage(top3Overlay);
+            // Live TOP 3 + own score on per-player Scoreboard Sidebar (keeps ActionBar free for other messages!)
+            updatePlayerSidebar(sp, top3, myScoreStr);
         }
 
         pruneStaleBossBars(server, players.size());
     }
 
+    private void updatePlayerSidebar(ServerPlayer sp, List<Map.Entry<UUID, Double>> top3, String myScoreStr) {
+        if (sp == null || sp.connection == null || currentType == null) return;
+        UUID id = sp.getUUID();
+        ServerPlayer prev = sidebarOwners.get(id);
+        if (prev != sp) {
+            sidebarOwners.put(id, sp);
+            sp.connection.send(new ClientboundSetObjectivePacket(sidebarObjective, ClientboundSetObjectivePacket.METHOD_ADD));
+            sp.connection.send(new ClientboundSetDisplayObjectivePacket(DisplaySlot.SIDEBAR, sidebarObjective));
+        }
+
+        // Top divider
+        sendSidebarLine(sp, "ch_0", 10,
+                Component.literal("──────────────").withStyle(ChatFormatting.DARK_GRAY),
+                BlankFormat.INSTANCE);
+
+        if (top3.isEmpty()) {
+            sendSidebarLine(sp, "ch_1", 9,
+                    Component.literal("기록 대기 중...").withStyle(ChatFormatting.GRAY),
+                    BlankFormat.INSTANCE);
+            sp.connection.send(new ClientboundResetScorePacket("ch_2", SIDEBAR_OBJ_NAME));
+            sp.connection.send(new ClientboundResetScorePacket("ch_3", SIDEBAR_OBJ_NAME));
+        } else {
+            ChatFormatting[] rankColors = {ChatFormatting.GOLD, ChatFormatting.YELLOW, ChatFormatting.AQUA};
+            for (int i = 0; i < 3; i++) {
+                String key = "ch_" + (i + 1);
+                if (i < top3.size()) {
+                    UUID uid = top3.get(i).getKey();
+                    double val = formatDisplayScore(top3.get(i).getValue());
+                    String name = participantNames.getOrDefault(uid, "?");
+                    Component left = Component.literal((i + 1) + "위 ")
+                            .withStyle(rankColors[i], ChatFormatting.BOLD)
+                            .append(Component.literal(name).withStyle(ChatFormatting.WHITE));
+                    Component right = Component.literal(String.format("%.1f%s", val, currentType.unit()))
+                            .withStyle(ChatFormatting.AQUA);
+                    sendSidebarLine(sp, key, 9 - i, left, new FixedFormat(right));
+                } else {
+                    sp.connection.send(new ClientboundResetScorePacket(key, SIDEBAR_OBJ_NAME));
+                }
+            }
+        }
+
+        // Bottom divider + player's own score
+        sendSidebarLine(sp, "ch_4", 6,
+                Component.literal("──────────────").withStyle(ChatFormatting.DARK_GRAY),
+                BlankFormat.INSTANCE);
+        sendSidebarLine(sp, "ch_5", 5,
+                Component.literal("내 기록").withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD),
+                new FixedFormat(Component.literal(myScoreStr).withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD)));
+    }
+
+    private void sendSidebarLine(ServerPlayer sp, String key, int score, Component display, net.minecraft.network.chat.numbers.NumberFormat format) {
+        sp.connection.send(new ClientboundSetScorePacket(
+                key,
+                SIDEBAR_OBJ_NAME,
+                score,
+                Optional.of(display),
+                Optional.of(format)
+        ));
+    }
+
+    private void removePlayerSidebar(UUID id) {
+        ServerPlayer sp = sidebarOwners.remove(id);
+        if (sp != null && sp.connection != null) {
+            sp.connection.send(new ClientboundSetObjectivePacket(sidebarObjective, ClientboundSetObjectivePacket.METHOD_REMOVE));
+        }
+    }
+
+    private void cleanupSidebars() {
+        for (ServerPlayer sp : sidebarOwners.values()) {
+            if (sp != null && sp.connection != null) {
+                sp.connection.send(new ClientboundSetObjectivePacket(sidebarObjective, ClientboundSetObjectivePacket.METHOD_REMOVE));
+            }
+        }
+        sidebarOwners.clear();
+    }
+
     private void pruneStaleBossBars(MinecraftServer server, int onlineCount) {
-        if (playerBossBars.size() <= onlineCount) return;
+        if (playerBossBars.size() <= onlineCount && sidebarOwners.size() <= onlineCount) return;
         var playerList = server.getPlayerList();
         playerBossBars.keySet().removeIf(id -> {
             if (playerList.getPlayer(id) == null) {
@@ -870,6 +950,7 @@ public class ChallengeService {
             }
             return false;
         });
+        sidebarOwners.keySet().removeIf(id -> playerList.getPlayer(id) == null);
     }
 
     private void removePlayerBossBar(UUID id) {
@@ -878,6 +959,7 @@ public class ChallengeService {
         if (bar != null) {
             bar.removeAllPlayers();
         }
+        removePlayerSidebar(id);
     }
 
     private void cleanupBossBar() {
@@ -886,6 +968,7 @@ public class ChallengeService {
         }
         playerBossBars.clear();
         bossBarOwners.clear();
+        cleanupSidebars();
     }
 
     public List<Map.Entry<UUID, Double>> getCurrentTopScores(int limit) {

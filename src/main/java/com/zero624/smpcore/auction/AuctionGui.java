@@ -2,6 +2,7 @@ package com.zero624.smpcore.auction;
 
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
+import com.zero624.smpcore.enchant.EnchantValueHelper;
 import com.zero624.smpcore.menu.MainMenuGui;
 import com.zero624.smpcore.util.GuiReturnRegistry;
 import com.zero624.smpcore.util.SoundHelper;
@@ -434,6 +435,7 @@ public class AuctionGui extends SimpleGui {
         for (int i = 0; i < pageItems.size() && i < PAGE_SIZE; i++) {
             AuctionService.AuctionListing listing = pageItems.get(i);
             ItemStack display = listing.item().copy();
+            EnchantValueHelper.syncValueLore(display);
 
             ItemLore existingLore = display.getOrDefault(DataComponents.LORE, ItemLore.EMPTY);
             List<Component> lore = new ArrayList<>(existingLore.lines());

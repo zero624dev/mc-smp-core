@@ -5,6 +5,7 @@ import com.zero624.smpcore.economy.EconomyService;
 import com.zero624.smpcore.menu.MainMenuGui;
 import com.zero624.smpcore.util.GuiReturnRegistry;
 import com.zero624.smpcore.util.SoundHelper;
+import com.zero624.smpcore.util.XpHelper;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
 import eu.pb4.sgui.api.gui.SimpleGui;
@@ -15,6 +16,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.tags.EnchantmentTags;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.MenuType;
@@ -28,7 +30,9 @@ import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
 
@@ -36,7 +40,7 @@ public class EnchantShopGui extends SimpleGui {
     private static final Random RANDOM = new Random();
     private static final int PAGE_SIZE = 36; // slots 9..44
 
-    private enum EnchantTier {
+    enum EnchantTier {
         COMMON("일반", ChatFormatting.WHITE, 0.90, 0.10, 500L, 150L),
         RARE("희귀", ChatFormatting.AQUA, 0.70, 0.10, 800L, 250L),
         EPIC("영웅", ChatFormatting.LIGHT_PURPLE, 0.50, 0.10, 1200L, 400L),
@@ -60,7 +64,7 @@ public class EnchantShopGui extends SimpleGui {
         }
     }
 
-    private record VanillaUpgradeDef(
+    record VanillaUpgradeDef(
             ResourceKey<Enchantment> key,
             String name,
             Item icon,
@@ -169,6 +173,22 @@ public class EnchantShopGui extends SimpleGui {
             VanillaUpgradeDef.specialBook(Enchantments.WIND_BURST, "돌풍 (Wind Burst)", Items.WIND_CHARGE, 3, "minecraft:wind_burst")
     );
 
+    private static final Map<ResourceKey<Enchantment>, VanillaUpgradeDef> VANILLA_BY_KEY;
+    static {
+        Map<ResourceKey<Enchantment>, VanillaUpgradeDef> map = new HashMap<>();
+        for (VanillaUpgradeDef def : VANILLA_UPGRADES) {
+            map.put(def.key(), def);
+        }
+        VANILLA_BY_KEY = Map.copyOf(map);
+    }
+
+    static VanillaUpgradeDef findVanillaDef(Holder<Enchantment> holder) {
+        if (holder == null) return null;
+        return holder.unwrapKey().map(VANILLA_BY_KEY::get).orElse(null);
+    }
+
+    private static final long PURIFY_CONFIRM_DEBOUNCE_MS = 350L;
+
     private enum AttemptOutcome { NONE, SUCCESS, FAIL }
 
     private final EconomyService economy;
@@ -184,6 +204,8 @@ public class EnchantShopGui extends SimpleGui {
     private String lastOutcomeLabel = "";
     private int consecutiveFails = 0;
     private long consecutiveFailCost = 0L;
+    private long purifyArmedAtMs = 0L;
+    private long purifyConfirmUntilMs = 0L;
     private int tickCounter = 0;
 
     public EnchantShopGui(ServerPlayer player, EconomyService economy, SmpConfig config) {
@@ -207,6 +229,8 @@ public class EnchantShopGui extends SimpleGui {
                     lastOutcomeLabel = "";
                     consecutiveFails = 0;
                     consecutiveFailCost = 0L;
+                    purifyArmedAtMs = 0L;
+                    purifyConfirmUntilMs = 0L;
                     refreshUi(false);
                 }
             }
@@ -216,11 +240,12 @@ public class EnchantShopGui extends SimpleGui {
     }
 
     private void sanitizeTargetItem() {
-        if (player.isCreative() || player.isSpectator()) return;
         ItemStack stack = targetContainer.getItem(0);
-        if (!stack.isEmpty() && EnchantSecurityHelper.sanitizeStackInPlace(stack)) {
+        if (stack.isEmpty()) return;
+        if (!player.isCreative() && !player.isSpectator() && EnchantSecurityHelper.sanitizeStackInPlace(stack)) {
             EnchantSecurityHelper.notifyStripped(player);
         }
+        EnchantValueHelper.syncValueLore(stack);
     }
 
     private static boolean isNormalClick(ClickType type) {
@@ -256,8 +281,14 @@ public class EnchantShopGui extends SimpleGui {
     @Override
     public void onTick() {
         tickCounter++;
+        if (purifyConfirmUntilMs > 0L && System.currentTimeMillis() > purifyConfirmUntilMs) {
+            purifyConfirmUntilMs = 0L;
+            purifyArmedAtMs = 0L;
+            updateCursePurifySlot();
+        }
         if (tickCounter % 60 == 0) {
             updateBalanceSlot();
+            updateCursePurifySlot();
         }
     }
 
@@ -421,6 +452,9 @@ public class EnchantShopGui extends SimpleGui {
                     MainMenuGui.openFor(player);
                 }));
 
+        // Curse Purification button (slot 53)
+        updateCursePurifySlot();
+
         // Update title AFTER populating slots so forceUpdateAll sends fresh slots without 1-tick flash
         if (updateTitle || !titleInitialized) {
             titleInitialized = true;
@@ -484,6 +518,7 @@ public class EnchantShopGui extends SimpleGui {
 
         if (RANDOM.nextDouble() <= type.successRate()) {
             CustomEnchantHelper.applyEnchant(held, type);
+            EnchantValueHelper.syncValueLore(held);
             lastOutcome = AttemptOutcome.SUCCESS;
             lastOutcomeLabel = "✦ " + type.displayName();
             consecutiveFails = 0;
@@ -683,6 +718,7 @@ public class EnchantShopGui extends SimpleGui {
         if (RANDOM.nextDouble() <= rate) {
             EnchantmentHelper.updateEnchantments(held, mutable -> mutable.set(holder, nextLevel));
             EnchantSecurityHelper.approveVanillaEnchant(held, holder, nextLevel);
+            EnchantValueHelper.syncValueLore(held);
             lastOutcome = AttemptOutcome.SUCCESS;
             lastOutcomeLabel = "[" + def.tier().label + "] " + def.name() + " Lv." + nextLevel;
             consecutiveFails = 0;
@@ -789,5 +825,155 @@ public class EnchantShopGui extends SimpleGui {
                     false
             );
         }
+    }
+
+    private List<Holder<Enchantment>> getCursesOnItem(ItemStack stack) {
+        List<Holder<Enchantment>> curses = new ArrayList<>();
+        if (stack.isEmpty()) return curses;
+        ItemEnchantments existing = EnchantmentHelper.getEnchantmentsForCrafting(stack);
+        for (Holder<Enchantment> holder : existing.keySet()) {
+            if (holder.is(EnchantmentTags.CURSE)) {
+                curses.add(holder);
+            }
+        }
+        return curses;
+    }
+
+    private static String formatCurseName(Holder<Enchantment> curse) {
+        if (curse.is(Enchantments.BINDING_CURSE)) return "귀속 저주";
+        if (curse.is(Enchantments.VANISHING_CURSE)) return "소실 저주";
+        return curse.value().description().getString();
+    }
+
+    private void updateCursePurifySlot() {
+        ItemStack held = getTargetItem();
+        List<Holder<Enchantment>> curses = getCursesOnItem(held);
+        int reqLevels = Math.max(1, config.enchantCursePurifyLevels);
+        int reqXp = XpHelper.xpForLevel(reqLevels);
+        int currentXp = XpHelper.getTotalXpPoints(player);
+        boolean enoughXp = currentXp >= reqXp;
+        boolean confirming = purifyConfirmUntilMs > System.currentTimeMillis() && !curses.isEmpty();
+
+        GuiElementBuilder btn = new GuiElementBuilder(confirming ? Items.NETHER_STAR : Items.MILK_BUCKET);
+        if (confirming) {
+            btn.glow();
+            btn.setName(Component.literal("⚠ 한 번 더 클릭하여 저주 정화 확정!")
+                    .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
+        } else {
+            btn.setName(Component.literal("✦ 저주 정화 (Curse Purification)")
+                    .withStyle(curses.isEmpty() ? ChatFormatting.GRAY : ChatFormatting.AQUA, ChatFormatting.BOLD));
+        }
+
+        btn.addLoreLine(Component.literal("대량의 경험치를 소모해 장비의 저주 1개를 100% 제거합니다.")
+                .withStyle(ChatFormatting.GRAY));
+        btn.addLoreLine(Component.literal(String.format("필요 경험치: Lv.%d 분량 (%,d XP)", reqLevels, reqXp))
+                .withStyle(enoughXp ? ChatFormatting.YELLOW : ChatFormatting.RED));
+        btn.addLoreLine(Component.literal(String.format("내 보유 경험치: Lv.%d (%,d XP)", player.experienceLevel, currentXp))
+                .withStyle(enoughXp ? ChatFormatting.GREEN : ChatFormatting.RED));
+
+        if (held.isEmpty()) {
+            btn.addLoreLine(Component.empty());
+            btn.addLoreLine(Component.literal("상단 가운데 슬롯에 저주받은 장비를 넣으세요.")
+                    .withStyle(ChatFormatting.DARK_GRAY));
+        } else if (curses.isEmpty()) {
+            btn.addLoreLine(Component.empty());
+            btn.addLoreLine(Component.literal("✔ 현재 장비에는 저주가 없습니다.")
+                    .withStyle(ChatFormatting.GREEN));
+        } else {
+            StringBuilder curseList = new StringBuilder();
+            for (int i = 0; i < curses.size(); i++) {
+                if (i > 0) curseList.append(", ");
+                curseList.append(formatCurseName(curses.get(i)));
+            }
+            String nextTarget = formatCurseName(curses.get(0));
+            btn.addLoreLine(Component.empty());
+            btn.addLoreLine(Component.literal("감지된 저주: " + curseList)
+                    .withStyle(ChatFormatting.RED, ChatFormatting.BOLD));
+            btn.addLoreLine(Component.literal("정화 대상: [" + nextTarget + "] (1회당 1개 제거)")
+                    .withStyle(ChatFormatting.LIGHT_PURPLE));
+
+            if (!enoughXp) {
+                btn.addLoreLine(Component.literal("✘ 경험치가 부족합니다!").withStyle(ChatFormatting.RED));
+            } else if (confirming) {
+                btn.addLoreLine(Component.literal("▶ 5초 내 재클릭 시 -" + String.format("%,d XP", reqXp) + " 소모 후 즉시 정화!")
+                        .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD));
+            } else {
+                btn.glow();
+                btn.addLoreLine(Component.literal("▶ 클릭하여 저주 정화 (2회 클릭 확인)")
+                        .withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD));
+            }
+
+            btn.setCallback(click -> {
+                if (isNormalClick(click)) tryPurifyCurse();
+            });
+        }
+
+        this.setSlot(53, btn);
+    }
+
+    private void tryPurifyCurse() {
+        ItemStack held = getTargetItem();
+        if (held.isEmpty()) {
+            SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
+            return;
+        }
+        List<Holder<Enchantment>> curses = getCursesOnItem(held);
+        if (curses.isEmpty()) {
+            SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
+            updateCursePurifySlot();
+            return;
+        }
+
+        int reqLevels = Math.max(1, config.enchantCursePurifyLevels);
+        int reqXp = XpHelper.xpForLevel(reqLevels);
+        if (XpHelper.getTotalXpPoints(player) < reqXp) {
+            SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
+            player.sendSystemMessage(Component.literal(String.format(
+                    "[강화소] 저주 정화에 필요한 경험치가 부족합니다! (필요: Lv.%d 분량 / %,d XP)", reqLevels, reqXp))
+                    .withStyle(ChatFormatting.RED));
+            updateCursePurifySlot();
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        if (purifyConfirmUntilMs <= now) {
+            purifyArmedAtMs = now;
+            purifyConfirmUntilMs = now + 5000L;
+            SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.6f, 1.2f);
+            updateCursePurifySlot();
+            return;
+        }
+        if (now - purifyArmedAtMs < PURIFY_CONFIRM_DEBOUNCE_MS) {
+            return;
+        }
+        purifyArmedAtMs = 0L;
+        purifyConfirmUntilMs = 0L;
+
+        if (!XpHelper.consumeXpPoints(player, reqXp)) {
+            SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
+            updateCursePurifySlot();
+            return;
+        }
+
+        Holder<Enchantment> targetCurse = curses.get(0);
+        String curseName = formatCurseName(targetCurse);
+        EnchantmentHelper.updateEnchantments(held, mutable -> mutable.removeIf(h -> h.equals(targetCurse)));
+        EnchantSecurityHelper.revokeApprovedVanillaEnchant(held, targetCurse);
+
+        lastOutcome = AttemptOutcome.SUCCESS;
+        lastOutcomeLabel = "저주 정화 완료: [" + curseName + "] 제거";
+        consecutiveFails = 0;
+        consecutiveFailCost = 0L;
+
+        SoundHelper.play(player, SoundEvents.BEACON_ACTIVATE, 0.9f, 1.2f);
+        player.sendSystemMessage(Component.literal("✦ [강화소] ")
+                .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
+                .append(held.copy().getDisplayName())
+                .append(Component.literal("의 ").withStyle(ChatFormatting.WHITE))
+                .append(Component.literal("[" + curseName + "]").withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD))
+                .append(Component.literal("을(를) 정화했습니다! ").withStyle(ChatFormatting.GREEN))
+                .append(Component.literal(String.format("(-%,d XP)", reqXp)).withStyle(ChatFormatting.YELLOW)));
+
+        refreshUi();
     }
 }

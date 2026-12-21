@@ -5,7 +5,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.StringArgument;
-import net.minecraft.commands.suggestions.ServerOnlyCustomSuggestion;
+import net.minecraft.commands.suggestions.SuggestionProviders;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.PermissionCheck;
@@ -105,7 +105,7 @@ public final class ChallengeCommands {
                                     return 1;
                                 })
                                 .then(Commands.argument("id", StringArgument.word())
-                                        .suggests(((ServerOnlyCustomSuggestion) (server, ctx, builder) -> {
+                                        .suggests(SuggestionProviders.serverOnly((server, ctx, builder) -> {
                                             String rem = builder.getRemainingLowerCase();
                                             for (ChallengeType t : ChallengeType.values()) {
                                                 if (t.id().startsWith(rem)) {
@@ -113,7 +113,7 @@ public final class ChallengeCommands {
                                                 }
                                             }
                                             return builder.buildFuture();
-                                        }).toBrigadier())
+                                        }))
                                         .executes(ctx -> {
                                             String id = StringArgument.getString(ctx, "id");
                                             ChallengeType type = ChallengeType.byId(id);

@@ -242,6 +242,60 @@ public class DatabaseManager implements AutoCloseable {
                     uuid TEXT PRIMARY KEY
                 );
                 """);
+
+            // Chunk-based Land Claims (all dimensions)
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS land_claims (
+                    dimension TEXT NOT NULL,
+                    chunk_x INTEGER NOT NULL,
+                    chunk_z INTEGER NOT NULL,
+                    owner_uuid TEXT NOT NULL,
+                    owner_name TEXT NOT NULL,
+                    paid_price INTEGER NOT NULL DEFAULT 0,
+                    claimed_at INTEGER NOT NULL,
+                    PRIMARY KEY (dimension, chunk_x, chunk_z)
+                );
+                """);
+
+            stmt.execute("""
+                CREATE INDEX IF NOT EXISTS idx_land_claims_owner
+                ON land_claims (owner_uuid);
+                """);
+
+            // Global per-owner allowed player list for Land Claims (level: 2 = Guest, 3 = Member)
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS land_claim_allowed (
+                    owner_uuid TEXT NOT NULL,
+                    allowed_uuid TEXT NOT NULL,
+                    allowed_name TEXT NOT NULL,
+                    level INTEGER NOT NULL DEFAULT 3,
+                    added_at INTEGER NOT NULL,
+                    PRIMARY KEY (owner_uuid, allowed_uuid)
+                );
+                """);
+
+            // Safe migration if land_claim_allowed was created before the Guest tier (level column)
+            boolean hasLevelCol = false;
+            try (var rs = stmt.executeQuery("PRAGMA table_info(land_claim_allowed);")) {
+                while (rs.next()) {
+                    if ("level".equalsIgnoreCase(rs.getString("name"))) {
+                        hasLevelCol = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasLevelCol) {
+                stmt.execute("ALTER TABLE land_claim_allowed ADD COLUMN level INTEGER NOT NULL DEFAULT 3;");
+            }
+
+            // Per-owner Land Claim settings (e.g., public access toggle)
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS land_claim_settings (
+                    owner_uuid TEXT PRIMARY KEY,
+                    public_access INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL
+                );
+                """);
         }
     }
 

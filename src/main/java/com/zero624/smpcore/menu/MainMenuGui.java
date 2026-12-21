@@ -5,6 +5,9 @@ import com.zero624.smpcore.auction.AuctionGui;
 import com.zero624.smpcore.auction.AuctionService;
 import com.zero624.smpcore.challenge.ChallengeService;
 import com.zero624.smpcore.challenge.ChallengeType;
+import com.zero624.smpcore.claim.ClaimMapGui;
+import com.zero624.smpcore.claim.ClaimMovementHandler;
+import com.zero624.smpcore.claim.ClaimService;
 import com.zero624.smpcore.codex.CodexGui;
 import com.zero624.smpcore.codex.CodexService;
 import com.zero624.smpcore.config.SmpConfig;
@@ -47,6 +50,8 @@ public class MainMenuGui extends SimpleGui {
     private final CodexService codex;
     private final StockService stocks;
     private final AuctionService auction;
+    private final ClaimService claims;
+    private final ClaimMovementHandler claimMovement;
     private boolean titleInitialized = false;
     private long sellAllConfirmArmedAtMs = 0L;
     private long sellAllConfirmUntilMs = 0L;
@@ -68,7 +73,9 @@ public class MainMenuGui extends SimpleGui {
                 SmpCoreMod.getChallenges(),
                 SmpCoreMod.getCodex(),
                 SmpCoreMod.getStocks(),
-                SmpCoreMod.getAuction()
+                SmpCoreMod.getAuction(),
+                SmpCoreMod.getClaims(),
+                SmpCoreMod.getClaimMovement()
         ).open();
     }
 
@@ -80,7 +87,9 @@ public class MainMenuGui extends SimpleGui {
             ChallengeService challenges,
             CodexService codex,
             StockService stocks,
-            AuctionService auction
+            AuctionService auction,
+            ClaimService claims,
+            ClaimMovementHandler claimMovement
     ) {
         super(MenuType.GENERIC_9x4, player, false);
         this.config = config;
@@ -90,6 +99,8 @@ public class MainMenuGui extends SimpleGui {
         this.codex = codex;
         this.stocks = stocks;
         this.auction = auction;
+        this.claims = claims;
+        this.claimMovement = claimMovement;
         refreshDbCache();
         refreshUi();
     }
@@ -145,12 +156,14 @@ public class MainMenuGui extends SimpleGui {
 
     private void updateSummarySlots() {
         int codexPct = codex.getCompletionPercent(player.getUUID());
+        int claimedChunks = claims != null ? claims.getOwnedChunkCount(player.getUUID()) : 0;
         this.setSlot(4, new GuiElementBuilder(Items.NETHER_STAR)
                 .glow()
                 .setName(Component.literal(player.getName().getString() + "님의 정보")
                         .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("보유 골드: " + config.formatMoney(cachedBalance)).withStyle(ChatFormatting.YELLOW))
                 .addLoreLine(Component.literal("주식 평가액: " + config.formatMoney(cachedStockVal)).withStyle(ChatFormatting.AQUA))
+                .addLoreLine(Component.literal("보유 영토: " + claimedChunks + "청크").withStyle(ChatFormatting.GREEN))
                 .addLoreLine(Component.literal("도감 달성률: " + codexPct + "%").withStyle(ChatFormatting.GREEN)));
 
         GuiElementBuilder ahBtn = new GuiElementBuilder(Items.CHEST)
@@ -445,6 +458,24 @@ public class MainMenuGui extends SimpleGui {
                     SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
                     new EnchantShopGui(player, economy, config).open();
                 }));
+
+        // Land Claims button (slot 19)
+        if (claims != null && claimMovement != null) {
+            int myChunks = claims.getOwnedChunkCount(player.getUUID());
+            boolean isPublic = claims.isPublicAccess(player.getUUID());
+            this.setSlot(19, new GuiElementBuilder(Items.MAP)
+                    .setName(Component.literal("영토 관리").withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
+                    .addLoreLine(Component.literal("청크 지도에서 클릭으로 영토 점령·해제 (/claim)").withStyle(ChatFormatting.GRAY))
+                    .addLoreLine(Component.literal("보유 영토: " + myChunks + "청크 | "
+                            + (isPublic ? "전체 손님 허용(Lv.2)" : "비공개(Lv.1)")).withStyle(ChatFormatting.AQUA))
+                    .addLoreLine(Component.literal("청크당 " + config.formatMoney(claims.getClaimPrice())
+                            + " (해제 시 " + Math.round(config.claimRefundRate * 100) + "% 환급)").withStyle(ChatFormatting.YELLOW))
+                    .addLoreLine(Component.literal("▶ 클릭하여 영토 지도 열기").withStyle(ChatFormatting.YELLOW))
+                    .setCallback(() -> {
+                        SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
+                        new ClaimMapGui(player, claims, claimMovement, economy, config).open();
+                    }));
+        }
 
         this.setSlot(22, new GuiElementBuilder(Items.LEVER)
                 .setName(Component.literal("특수 인챈트 ON / OFF").withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD))

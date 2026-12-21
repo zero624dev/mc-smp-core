@@ -4,6 +4,10 @@ import com.zero624.smpcore.auction.AuctionCommands;
 import com.zero624.smpcore.auction.AuctionService;
 import com.zero624.smpcore.challenge.ChallengeCommands;
 import com.zero624.smpcore.challenge.ChallengeService;
+import com.zero624.smpcore.claim.ClaimCommands;
+import com.zero624.smpcore.claim.ClaimMovementHandler;
+import com.zero624.smpcore.claim.ClaimProtectionHandler;
+import com.zero624.smpcore.claim.ClaimService;
 import com.zero624.smpcore.codex.CodexCommands;
 import com.zero624.smpcore.codex.CodexService;
 import com.zero624.smpcore.config.SmpConfig;
@@ -54,6 +58,9 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
     private static CodexService codexService;
     private static StockService stockService;
     private static AuctionService auctionService;
+    private static ClaimService claimService;
+    private static ClaimMovementHandler claimMovementHandler;
+    private static ClaimProtectionHandler claimProtectionHandler;
 
     @Override
     public void onInitializeServer() {
@@ -89,10 +96,15 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
         SpecialItemHandlers.registerKeepInvTicket(database);
         TradeCommands.registerEvents();
 
-        // Phase 4: Stock Market & Player Auction House
+        // Phase 4: Stock Market, Player Auction House & Chunk Land Claims
         stockService = new StockService(database, economyService, config);
         stockService.loadOrInitStocks();
         auctionService = new AuctionService(database, economyService, config);
+        claimService = new ClaimService(database, economyService, config);
+        claimService.loadAll();
+        claimMovementHandler = new ClaimMovementHandler(claimService, challengeService);
+        claimProtectionHandler = new ClaimProtectionHandler(claimService, challengeService);
+        claimProtectionHandler.registerEvents();
 
         // Initialize modded item integrations (Gone Fishing!) once all mods have registered items
         ServerLifecycleEvents.SERVER_STARTING.register(server -> {
@@ -109,10 +121,11 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             CodexCommands.register(dispatcher, codexService, config);
             StockCommands.register(dispatcher, stockService, economyService, config);
             AuctionCommands.register(dispatcher, auctionService, economyService, config);
+            ClaimCommands.register(dispatcher, claimService, claimMovementHandler, economyService, config);
             TradeCommands.register(dispatcher, economyService, config);
             TicketCommands.register(dispatcher, economyService, config);
             ShowItemCommands.register(dispatcher);
-            MenuCommands.register(dispatcher, config, economyService, dynamicShopService, challengeService, codexService, stockService, auctionService);
+            MenuCommands.register(dispatcher, config, economyService, dynamicShopService, challengeService, codexService, stockService, auctionService, claimService, claimMovementHandler);
         });
 
         // Register disconnect/shutdown safety for GUI item containers
@@ -144,6 +157,8 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
                         .append(menuBtn));
             }
             auctionService.notifyPlayerOnJoin(player);
+            claimService.syncPlayerName(player.getUUID(), player.getName().getString());
+            claimMovementHandler.onPlayerJoin(player);
         });
 
         // Evict per-player in-memory caches on disconnect to keep heap bounded
@@ -151,6 +166,9 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             var id = handler.getPlayer().getUUID();
             economyService.evictCache(id);
             stockService.evictCache(id);
+            claimService.onPlayerDisconnect(id);
+            claimMovementHandler.onPlayerDisconnect(id);
+            claimProtectionHandler.onPlayerDisconnect(id);
             EnchantSecurityHelper.onPlayerDisconnect(id);
             XpMendingHandler.onPlayerDisconnect(id);
             ShowItemCommands.onPlayerDisconnect(id);
@@ -162,6 +180,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             challengeService.tick(server);
             codexService.tick(server);
             stockService.tick(server);
+            claimMovementHandler.tick(server);
             EnchantSecurityHelper.tick(server);
             SpecialItemHandlers.tick(server);
         });
@@ -174,7 +193,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
         });
 
         ServerLifecycleEvents.SERVER_STARTED.register(server ->
-                LOGGER.info("SMP Core ready on Minecraft {} (Economy, Shop, Enchants, 24 Challenges, Codex, Stocks, Auction active)",
+                LOGGER.info("SMP Core ready on Minecraft {} (Economy, Shop, Enchants, 24 Challenges, Codex, Stocks, Auction, Claims active)",
                         server.getServerVersion())
         );
     }
@@ -187,4 +206,6 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
     public static CodexService getCodex() { return codexService; }
     public static StockService getStocks() { return stockService; }
     public static AuctionService getAuction() { return auctionService; }
+    public static ClaimService getClaims() { return claimService; }
+    public static ClaimMovementHandler getClaimMovement() { return claimMovementHandler; }
 }

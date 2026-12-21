@@ -3,6 +3,8 @@ package com.zero624.smpcore.menu;
 import com.mojang.brigadier.CommandDispatcher;
 import com.zero624.smpcore.auction.AuctionService;
 import com.zero624.smpcore.challenge.ChallengeService;
+import com.zero624.smpcore.claim.ClaimMovementHandler;
+import com.zero624.smpcore.claim.ClaimService;
 import com.zero624.smpcore.codex.CodexService;
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
@@ -23,13 +25,15 @@ public final class MenuCommands {
             ChallengeService challenges,
             CodexService codex,
             StockService stocks,
-            AuctionService auction
+            AuctionService auction,
+            ClaimService claims,
+            ClaimMovementHandler claimMovement
     ) {
         var menuNode = dispatcher.register(
                 Commands.literal("menu")
                         .executes(ctx -> {
                             ServerPlayer sp = ctx.getSource().getPlayerOrException();
-                            new MainMenuGui(sp, config, economy, shop, challenges, codex, stocks, auction).open();
+                            new MainMenuGui(sp, config, economy, shop, challenges, codex, stocks, auction, claims, claimMovement).open();
                             return 1;
                         })
         );
@@ -37,7 +41,7 @@ public final class MenuCommands {
                 Commands.literal("smp")
                         .executes(ctx -> {
                             ServerPlayer sp = ctx.getSource().getPlayerOrException();
-                            new MainMenuGui(sp, config, economy, shop, challenges, codex, stocks, auction).open();
+                            new MainMenuGui(sp, config, economy, shop, challenges, codex, stocks, auction, claims, claimMovement).open();
                             return 1;
                         })
                         .redirect(menuNode)

@@ -263,23 +263,28 @@ public class AuctionService {
 
         SpecialItems.giveOrDrop(buyer, listing.item().copy());
 
+        String itemName = listing.item().getHoverName().getString();
+        if (listing.item().getCount() > 1) {
+            itemName = itemName + " x" + listing.item().getCount();
+        }
+
         // Notify online seller, or queue an offline notification for next login
         MinecraftServer server = buyer.level().getServer();
         ServerPlayer sellerOnline = server != null ? server.getPlayerList().getPlayer(listing.sellerUuid()) : null;
         if (sellerOnline != null) {
             sellerOnline.sendSystemMessage(Component.literal("[거래소] ")
                     .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
-                    .append(Component.literal(buyer.getName().getString() + "님이 등록 물품을 구매했습니다! ")
+                    .append(Component.literal(buyer.getName().getString() + "님이 ")
+                            .withStyle(ChatFormatting.WHITE))
+                    .append(Component.literal("[" + itemName + "]")
+                            .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+                    .append(Component.literal("을(를) 구매했습니다! ")
                             .withStyle(ChatFormatting.WHITE))
                     .append(Component.literal("+" + config.formatMoney(sellerNet))
                             .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
                     .append(Component.literal(" (수수료 " + config.formatMoney(fee) + ")")
                             .withStyle(ChatFormatting.GRAY)));
         } else {
-            String itemName = listing.item().getHoverName().getString();
-            if (listing.item().getCount() > 1) {
-                itemName = itemName + " x" + listing.item().getCount();
-            }
             recordOfflineSaleNotification(listing.sellerUuid(), buyer.getName().getString(), itemName, sellerNet, fee);
         }
 

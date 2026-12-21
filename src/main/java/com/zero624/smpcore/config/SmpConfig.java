@@ -32,6 +32,7 @@ public class SmpConfig {
     public boolean blockAnvilEnchanting = true;
     public boolean stripUnapprovedWorldEnchants = true;
     public double enchantCurseChance = 0.0005; // 0.05%
+    public int enchantCursePurifyLevels = 40;  // XP levels equivalent required to purify 1 curse in /enhance
 
     // XP Mending settings
     public boolean xpMendingEnabled = true;
@@ -61,6 +62,12 @@ public class SmpConfig {
     public int stockCycleMinutes = 5;
     public double stockSellFeeRate = 0.01;
     public long stockMaxSharesPerSymbol = 100_000L;
+
+    // Land Claim settings
+    public boolean claimEnabled = true;
+    public long claimChunkPrice = 1000L;
+    public double claimRefundRate = 0.50; // 50% refund on unclaim
+    public int claimMaxChunksPerPlayer = 0; // 0 = unlimited
 
     public String formatMoney(long amount) {
         return String.format("%,d%s", amount, currencySymbol);

@@ -2,6 +2,7 @@ package com.zero624.smpcore.mixin;
 
 import com.zero624.smpcore.enchant.CustomEnchantHelper;
 import com.zero624.smpcore.enchant.EnchantSecurityHelper;
+import com.zero624.smpcore.enchant.EnchantValueHelper;
 import net.minecraft.world.inventory.GrindstoneMenu;
 import net.minecraft.world.item.ItemStack;
 import org.spongepowered.asm.mixin.Mixin;
@@ -18,6 +19,7 @@ public abstract class GrindstoneMenuMixin {
         if (result != null && !result.isEmpty()) {
             CustomEnchantHelper.clearAllEnchants(result);
             EnchantSecurityHelper.clearNonCurseApprovals(result);
+            EnchantValueHelper.syncValueLore(result);
         }
     }
 
@@ -36,6 +38,7 @@ public abstract class GrindstoneMenuMixin {
             ItemStack cleaned = target.copy();
             CustomEnchantHelper.clearAllEnchants(cleaned);
             EnchantSecurityHelper.clearNonCurseApprovals(cleaned);
+            EnchantValueHelper.syncValueLore(cleaned);
             cir.setReturnValue(cleaned);
         }
     }

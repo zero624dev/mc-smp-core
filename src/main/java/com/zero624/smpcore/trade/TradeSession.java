@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.UUID;
 
 public class TradeSession {
-    public static final int OFFER_SLOTS = 12;
+    public static final int OFFER_SLOTS = 11; // 11 item slots + 1 dedicated visual Gold Check slot inside each 4x3 trade box
     public static final long CHANGE_LOCK_MS = 2500L;
 
     private final EconomyService economy;
@@ -237,12 +237,23 @@ public class TradeSession {
 
         SoundHelper.play(playerA, SoundEvents.PLAYER_LEVELUP, 0.8f, 1.2f);
         SoundHelper.play(playerB, SoundEvents.PLAYER_LEVELUP, 0.8f, 1.2f);
-        playerA.sendSystemMessage(Component.literal("[거래] " + playerB.getName().getString() + "님과의 거래가 완료되었습니다!")
-                .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD));
-        playerB.sendSystemMessage(Component.literal("[거래] " + playerA.getName().getString() + "님과의 거래가 완료되었습니다!")
-                .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD));
+        sendCompletionMessage(playerA, playerB.getName().getString(), -netFromA);
+        sendCompletionMessage(playerB, playerA.getName().getString(), netFromA);
 
         closeBothSafely(null);
+    }
+
+    private void sendCompletionMessage(ServerPlayer recipient, String partnerName, long goldDelta) {
+        var msg = Component.literal("[거래] " + partnerName + "님과의 거래가 완료되었습니다!")
+                .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD);
+        if (goldDelta > 0L) {
+            msg.append(Component.literal(" (+" + config.formatMoney(goldDelta) + " 수령)")
+                    .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD));
+        } else if (goldDelta < 0L) {
+            msg.append(Component.literal(" (-" + config.formatMoney(-goldDelta) + " 송금)")
+                    .withStyle(ChatFormatting.RED, ChatFormatting.BOLD));
+        }
+        recipient.sendSystemMessage(msg);
     }
 
     public void cancel(String reason) {

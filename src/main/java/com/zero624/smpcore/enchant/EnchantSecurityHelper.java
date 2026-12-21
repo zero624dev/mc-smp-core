@@ -123,6 +123,31 @@ public final class EnchantSecurityHelper {
         stack.set(DataComponents.CUSTOM_DATA, CustomData.of(root));
     }
 
+    public static void revokeApprovedVanillaEnchant(ItemStack stack, Holder<Enchantment> holder) {
+        if (stack.isEmpty()) return;
+        String key = holder.unwrapKey().map(k -> k.identifier().toString()).orElse(null);
+        if (key == null) return;
+
+        CustomData data = stack.get(DataComponents.CUSTOM_DATA);
+        if (data == null) return;
+        CompoundTag root = data.copyTag();
+        var approvedOpt = root.getCompound(APPROVED_TAG);
+        if (approvedOpt.isEmpty()) return;
+
+        CompoundTag approved = approvedOpt.get();
+        approved.remove(key);
+        if (approved.isEmpty()) {
+            root.remove(APPROVED_TAG);
+        } else {
+            root.put(APPROVED_TAG, approved);
+        }
+        if (root.isEmpty()) {
+            stack.remove(DataComponents.CUSTOM_DATA);
+        } else {
+            stack.set(DataComponents.CUSTOM_DATA, CustomData.of(root));
+        }
+    }
+
     public static void clearNonCurseApprovals(ItemStack stack) {
         if (stack.isEmpty()) return;
         CustomData data = stack.get(DataComponents.CUSTOM_DATA);
@@ -168,17 +193,16 @@ public final class EnchantSecurityHelper {
     }
 
     public static void tick(MinecraftServer server) {
-        if (SmpCoreMod.getConfig() == null || !SmpCoreMod.getConfig().stripUnapprovedWorldEnchants) {
-            return;
-        }
         if (server.getTickCount() % 20 != 0) {
             return;
         }
+        boolean stripEnabled = SmpCoreMod.getConfig() != null && SmpCoreMod.getConfig().stripUnapprovedWorldEnchants;
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            if (player.isCreative() || player.isSpectator()) {
+            if (player.isSpectator()) {
                 continue;
             }
-            sanitizeInventory(player);
+            boolean shouldStrip = stripEnabled && !player.isCreative();
+            sanitizeInventory(player, shouldStrip);
         }
     }
 
@@ -254,7 +278,7 @@ public final class EnchantSecurityHelper {
         return new ItemStack(Items.BOOK, stack.getCount());
     }
 
-    private static void sanitizeInventory(ServerPlayer player) {
+    private static void sanitizeInventory(ServerPlayer player, boolean shouldStrip) {
         UUID uuid = player.getUUID();
         Inventory inv = player.getInventory();
         int curTimesChanged = inv.getTimesChanged();
@@ -274,7 +298,7 @@ public final class EnchantSecurityHelper {
                 ItemStack stack = inv.getItem(i);
                 if (stack.isEmpty()) continue;
 
-                if (stack.is(Items.ENCHANTED_BOOK)) {
+                if (shouldStrip && stack.is(Items.ENCHANTED_BOOK)) {
                     ItemStack replacement = convertOrStripEnchantedBook(stack, player);
                     inv.setItem(i, replacement);
                     if (!isAnySpecialBook(replacement)) {
@@ -283,23 +307,27 @@ public final class EnchantSecurityHelper {
                     continue;
                 }
 
-                if (sanitizeStackInPlace(stack)) {
+                if (shouldStrip && sanitizeStackInPlace(stack)) {
                     strippedAny = true;
                 }
+                EnchantValueHelper.syncValueLore(stack);
             }
         }
 
-        // Also sanitize any stack currently held on the player's GUI cursor
+        // Also sanitize & sync valuation on any stack currently held on the player's GUI cursor
         if (carriedChanged && player.containerMenu != null) {
-            if (carried.is(Items.ENCHANTED_BOOK)) {
+            if (shouldStrip && carried.is(Items.ENCHANTED_BOOK)) {
                 ItemStack replacement = convertOrStripEnchantedBook(carried, player);
                 player.containerMenu.setCarried(replacement);
                 carried = replacement;
                 if (!isAnySpecialBook(replacement)) {
                     strippedAny = true;
                 }
-            } else if (sanitizeStackInPlace(carried)) {
-                strippedAny = true;
+            } else {
+                if (shouldStrip && sanitizeStackInPlace(carried)) {
+                    strippedAny = true;
+                }
+                EnchantValueHelper.syncValueLore(carried);
             }
         }
 
