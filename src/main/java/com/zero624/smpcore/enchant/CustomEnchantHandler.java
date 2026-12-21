@@ -45,6 +45,12 @@ public final class CustomEnchantHandler {
             Blocks.DEEPSLATE_COPPER_ORE, Items.COPPER_INGOT
     );
 
+    private static final Map<Block, Item> RAW_BLOCK_SMELT_MAP = Map.of(
+            Blocks.RAW_IRON_BLOCK, Items.IRON_BLOCK,
+            Blocks.RAW_GOLD_BLOCK, Items.GOLD_BLOCK,
+            Blocks.RAW_COPPER_BLOCK, Items.COPPER_BLOCK.weathering().unaffected()
+    );
+
     private CustomEnchantHandler() {}
 
     public static void register() {
@@ -91,10 +97,12 @@ public final class CustomEnchantHandler {
 
             ItemStack tool = serverPlayer.getMainHandItem();
 
-            // 1. AUTO_SMELT on ores (respects toggle, Fortune, Silk Touch & triggers 3x3 AREA_MINING too)
+            // 1. AUTO_SMELT on ores & raw ore blocks (respects toggle, Fortune on ores, Silk Touch & triggers 3x3 AREA_MINING too)
             if (CustomEnchantHelper.hasEnchant(tool, CustomEnchantType.AUTO_SMELT)
                     && CustomEnchantToggleService.isEnabled(serverPlayer.getUUID(), CustomEnchantType.AUTO_SMELT)) {
-                Item smelted = SMELT_MAP.get(state.getBlock());
+                Item smeltedOre = SMELT_MAP.get(state.getBlock());
+                Item smeltedRawBlock = smeltedOre == null ? RAW_BLOCK_SMELT_MAP.get(state.getBlock()) : null;
+                Item smelted = smeltedOre != null ? smeltedOre : smeltedRawBlock;
                 if (smelted != null && tool.isCorrectToolForDrops(state)) {
                     var enchRegistry = serverLevel.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
                     int silkTouch = enchRegistry.get(Enchantments.SILK_TOUCH)
@@ -107,14 +115,20 @@ public final class CustomEnchantHandler {
                         return true; // Silk Touch-only tools keep Silk Touch; Silk+Fortune triggers Silk Touch while sneaking
                     }
 
-                    boolean isCopper = state.is(Blocks.COPPER_ORE) || state.is(Blocks.DEEPSLATE_COPPER_ORE);
-                    int baseCount = isCopper ? (2 + RANDOM.nextInt(4)) : 1; // copper: 2~5, iron/gold: 1
-                    int multiplier = 1;
-                    if (fortune > 0) {
-                        // Vanilla ore Fortune formula: uniform in [0, fortune + 1], clamped to >= 1
-                        multiplier = Math.max(1, RANDOM.nextInt(fortune + 2));
+                    int dropCount;
+                    if (smeltedRawBlock != null) {
+                        // Raw ore blocks convert 1:1 into metal blocks without Fortune to prevent craft/place duplication
+                        dropCount = 1;
+                    } else {
+                        boolean isCopper = state.is(Blocks.COPPER_ORE) || state.is(Blocks.DEEPSLATE_COPPER_ORE);
+                        int baseCount = isCopper ? (2 + RANDOM.nextInt(4)) : 1; // copper: 2~5, iron/gold: 1
+                        int multiplier = 1;
+                        if (fortune > 0) {
+                            // Vanilla ore Fortune formula: uniform in [0, fortune + 1], clamped to >= 1
+                            multiplier = Math.max(1, RANDOM.nextInt(fortune + 2));
+                        }
+                        dropCount = baseCount * multiplier;
                     }
-                    int dropCount = baseCount * multiplier;
 
                     serverLevel.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
                     while (dropCount > 0) {
@@ -230,7 +244,7 @@ public final class CustomEnchantHandler {
                     BlockState targetState = serverLevel.getBlockState(target);
                     if (targetState.isAir() || targetState.hasBlockEntity()) continue;
                     float hardness = targetState.getDestroySpeed(serverLevel, target);
-                    if (hardness < 0 || hardness > 20.0f) continue; // skip bedrock/obsidian
+                    if (hardness < 0 || hardness > 30.0f) continue; // allow ancient debris (30.0f), skip bedrock (-1) & obsidian (50.0f+)
                     if (!tool.isCorrectToolForDrops(targetState)) continue;
 
                     serverPlayer.gameMode.destroyBlock(target);

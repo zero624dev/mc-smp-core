@@ -19,7 +19,7 @@ public enum CustomEnchantType {
     AUTO_SMELT(
             "auto_smelt",
             "자동 제련",
-            "철/금/구리 원석 채광 시 즉시 주괴로 제련",
+            "철/금/구리 광석·원석 블록 채광 시 즉시 주괴/블록으로 제련",
             Items.BLAST_FURNACE,
             1800L,
             0.65,
