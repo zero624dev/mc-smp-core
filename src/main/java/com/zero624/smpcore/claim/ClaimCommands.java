@@ -1,7 +1,6 @@
 package com.zero624.smpcore.claim;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
 import com.zero624.smpcore.config.SmpConfig;
@@ -10,6 +9,9 @@ import com.zero624.smpcore.util.SoundHelper;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.StringArgument;
+import net.minecraft.commands.suggestions.SuggestionContext;
+import net.minecraft.commands.suggestions.SuggestionProviders;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -89,28 +91,31 @@ public final class ClaimCommands {
                                 }))
                         // /claim guest <player> -> Lv.2 Guest
                         .then(Commands.literal("guest")
-                                .then(Commands.argument("player", StringArgumentType.word())
-                                        .suggests((ctx, builder) -> suggestOnlineOthers(ctx.getSource(), builder))
+                                .then(Commands.argument("player", StringArgument.word())
+                                        .suggests(SuggestionProviders.serverOnly((server, ctx, builder) ->
+                                                suggestOnlineOthers(ctx.getSource(), builder)))
                                         .executes(ctx -> {
                                             ServerPlayer sp = ctx.getSource().getPlayerOrException();
-                                            String targetName = StringArgumentType.getString(ctx, "player");
+                                            String targetName = StringArgument.getString(ctx, "player");
                                             return setPlayerAccessByName(sp, targetName, ClaimAccessLevel.GUEST, claimService);
                                         })))
                         // /claim allow <player> [guest|member] -> defaults to Lv.3 Member
                         .then(Commands.literal("allow")
-                                .then(Commands.argument("player", StringArgumentType.word())
-                                        .suggests((ctx, builder) -> suggestOnlineOthers(ctx.getSource(), builder))
+                                .then(Commands.argument("player", StringArgument.word())
+                                        .suggests(SuggestionProviders.serverOnly((server, ctx, builder) ->
+                                                suggestOnlineOthers(ctx.getSource(), builder)))
                                         .executes(ctx -> {
                                             ServerPlayer sp = ctx.getSource().getPlayerOrException();
-                                            String targetName = StringArgumentType.getString(ctx, "player");
+                                            String targetName = StringArgument.getString(ctx, "player");
                                             return setPlayerAccessByName(sp, targetName, ClaimAccessLevel.MEMBER, claimService);
                                         })
-                                        .then(Commands.argument("tier", StringArgumentType.word())
-                                                .suggests((ctx, builder) -> suggestStrings(List.of("guest", "member"), builder))
+                                        .then(Commands.argument("tier", StringArgument.word())
+                                                .suggests(SuggestionProviders.serverOnly((server, ctx, builder) ->
+                                                        suggestStrings(List.of("guest", "member"), builder)))
                                                 .executes(ctx -> {
                                                     ServerPlayer sp = ctx.getSource().getPlayerOrException();
-                                                    String targetName = StringArgumentType.getString(ctx, "player");
-                                                    String tierStr = StringArgumentType.getString(ctx, "tier").toLowerCase(Locale.ROOT);
+                                                    String targetName = StringArgument.getString(ctx, "player");
+                                                    String tierStr = StringArgument.getString(ctx, "tier").toLowerCase(Locale.ROOT);
                                                     ClaimAccessLevel lvl;
                                                     if (tierStr.equals("guest") || tierStr.equals("2") || tierStr.equals("손님")) {
                                                         lvl = ClaimAccessLevel.GUEST;
@@ -124,19 +129,21 @@ public final class ClaimCommands {
                                                     return setPlayerAccessByName(sp, targetName, lvl, claimService);
                                                 }))))
                         .then(Commands.literal("disallow")
-                                .then(Commands.argument("player", StringArgumentType.word())
-                                        .suggests((ctx, builder) -> suggestAllowedNames(ctx.getSource(), claimService, builder))
+                                .then(Commands.argument("player", StringArgument.word())
+                                        .suggests(SuggestionProviders.serverOnly((server, ctx, builder) ->
+                                                suggestAllowedNames(ctx.getSource(), claimService, builder)))
                                         .executes(ctx -> {
                                             ServerPlayer sp = ctx.getSource().getPlayerOrException();
-                                            String targetName = StringArgumentType.getString(ctx, "player");
+                                            String targetName = StringArgument.getString(ctx, "player");
                                             return disallowPlayerByName(sp, targetName, claimService, movement);
                                         })))
                         .then(Commands.literal("remove")
-                                .then(Commands.argument("player", StringArgumentType.word())
-                                        .suggests((ctx, builder) -> suggestAllowedNames(ctx.getSource(), claimService, builder))
+                                .then(Commands.argument("player", StringArgument.word())
+                                        .suggests(SuggestionProviders.serverOnly((server, ctx, builder) ->
+                                                suggestAllowedNames(ctx.getSource(), claimService, builder)))
                                         .executes(ctx -> {
                                             ServerPlayer sp = ctx.getSource().getPlayerOrException();
-                                            String targetName = StringArgumentType.getString(ctx, "player");
+                                            String targetName = StringArgument.getString(ctx, "player");
                                             return disallowPlayerByName(sp, targetName, claimService, movement);
                                         })))
                         .then(Commands.literal("list")
@@ -220,10 +227,10 @@ public final class ClaimCommands {
         );
     }
 
-    private static CompletableFuture<Suggestions> suggestOnlineOthers(CommandSourceStack source, SuggestionsBuilder builder) {
-        MinecraftServer server = source.getServer();
+    private static CompletableFuture<Suggestions> suggestOnlineOthers(SuggestionContext source, SuggestionsBuilder builder) {
+        MinecraftServer server = source.server();
         List<String> names = new ArrayList<>();
-        String self = source.getTextName();
+        String self = (source.entity() instanceof ServerPlayer sp) ? sp.getName().getString() : "";
         for (ServerPlayer online : server.getPlayerList().getPlayers()) {
             String n = online.getName().getString();
             if (!n.equalsIgnoreCase(self)) {
@@ -234,11 +241,11 @@ public final class ClaimCommands {
     }
 
     private static CompletableFuture<Suggestions> suggestAllowedNames(
-            CommandSourceStack source,
+            SuggestionContext source,
             ClaimService claimService,
             SuggestionsBuilder builder
     ) {
-        if (source.getEntity() instanceof ServerPlayer sp) {
+        if (source.entity() instanceof ServerPlayer sp) {
             List<String> names = new ArrayList<>();
             for (ClaimService.AllowedEntry e : claimService.getAllowedEntries(sp.getUUID()).values()) {
                 names.add(e.name());
