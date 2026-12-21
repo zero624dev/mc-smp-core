@@ -3,6 +3,8 @@
 build/
 !gradle/wrapper/gradle-wrapper.jar
 
+bin/
+
 # Fabric Loom
 run/
 .loom/
