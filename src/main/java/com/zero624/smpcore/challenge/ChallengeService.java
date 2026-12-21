@@ -25,6 +25,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerBossEvent;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.stats.Stats;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.BossEvent;
@@ -128,7 +129,7 @@ public class ChallengeService {
             false,
             BlankFormat.INSTANCE
     );
-    private final Map<UUID, ServerPlayer> sidebarOwners = new HashMap<>();
+    private final Map<UUID, ServerGamePacketListenerImpl> sidebarConnections = new HashMap<>();
 
     private static final List<Item> TREASURE_POOL = List.of(
             Items.CAKE, Items.CLOCK, Items.COMPASS, Items.SPYGLASS, Items.GOLDEN_APPLE,
@@ -864,13 +865,17 @@ public class ChallengeService {
     }
 
     private void updatePlayerSidebar(ServerPlayer sp, List<Map.Entry<UUID, Double>> top3, String myScoreStr) {
-        if (sp == null || sp.connection == null || currentType == null) return;
+        if (sp == null || sp.connection == null || !sp.connection.isAcceptingMessages() || currentType == null) return;
         UUID id = sp.getUUID();
-        ServerPlayer prev = sidebarOwners.get(id);
-        if (prev != sp) {
-            sidebarOwners.put(id, sp);
-            sp.connection.send(new ClientboundSetObjectivePacket(sidebarObjective, ClientboundSetObjectivePacket.METHOD_ADD));
-            sp.connection.send(new ClientboundSetDisplayObjectivePacket(DisplaySlot.SIDEBAR, sidebarObjective));
+        ServerGamePacketListenerImpl conn = sp.connection;
+        ServerGamePacketListenerImpl prevConn = sidebarConnections.get(id);
+        if (prevConn != conn) {
+            sidebarConnections.put(id, conn);
+            // Track by connection (not ServerPlayer): respawn & End-portal exit create a new ServerPlayer
+            // while keeping the same client scoreboard. Send a defensive REMOVE (no-op if absent) before ADD.
+            conn.send(new ClientboundSetObjectivePacket(sidebarObjective, ClientboundSetObjectivePacket.METHOD_REMOVE));
+            conn.send(new ClientboundSetObjectivePacket(sidebarObjective, ClientboundSetObjectivePacket.METHOD_ADD));
+            conn.send(new ClientboundSetDisplayObjectivePacket(DisplaySlot.SIDEBAR, sidebarObjective));
         }
 
         // Top divider
@@ -924,23 +929,23 @@ public class ChallengeService {
     }
 
     private void removePlayerSidebar(UUID id) {
-        ServerPlayer sp = sidebarOwners.remove(id);
-        if (sp != null && sp.connection != null) {
-            sp.connection.send(new ClientboundSetObjectivePacket(sidebarObjective, ClientboundSetObjectivePacket.METHOD_REMOVE));
+        ServerGamePacketListenerImpl conn = sidebarConnections.remove(id);
+        if (conn != null && conn.isAcceptingMessages()) {
+            conn.send(new ClientboundSetObjectivePacket(sidebarObjective, ClientboundSetObjectivePacket.METHOD_REMOVE));
         }
     }
 
     private void cleanupSidebars() {
-        for (ServerPlayer sp : sidebarOwners.values()) {
-            if (sp != null && sp.connection != null) {
-                sp.connection.send(new ClientboundSetObjectivePacket(sidebarObjective, ClientboundSetObjectivePacket.METHOD_REMOVE));
+        for (ServerGamePacketListenerImpl conn : sidebarConnections.values()) {
+            if (conn != null && conn.isAcceptingMessages()) {
+                conn.send(new ClientboundSetObjectivePacket(sidebarObjective, ClientboundSetObjectivePacket.METHOD_REMOVE));
             }
         }
-        sidebarOwners.clear();
+        sidebarConnections.clear();
     }
 
     private void pruneStaleBossBars(MinecraftServer server, int onlineCount) {
-        if (playerBossBars.size() <= onlineCount && sidebarOwners.size() <= onlineCount) return;
+        if (playerBossBars.size() <= onlineCount && sidebarConnections.size() <= onlineCount) return;
         var playerList = server.getPlayerList();
         playerBossBars.keySet().removeIf(id -> {
             if (playerList.getPlayer(id) == null) {
@@ -950,7 +955,7 @@ public class ChallengeService {
             }
             return false;
         });
-        sidebarOwners.keySet().removeIf(id -> playerList.getPlayer(id) == null);
+        sidebarConnections.keySet().removeIf(id -> playerList.getPlayer(id) == null);
     }
 
     private void removePlayerBossBar(UUID id) {
