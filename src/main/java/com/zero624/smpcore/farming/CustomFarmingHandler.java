@@ -192,6 +192,9 @@ public final class CustomFarmingHandler {
         if (com.zero624.smpcore.SmpCoreMod.getQuests() != null) {
             com.zero624.smpcore.SmpCoreMod.getQuests().onGradedCropHarvested(player);
         }
+        if (com.zero624.smpcore.SmpCoreMod.getChallenges() != null) {
+            com.zero624.smpcore.SmpCoreMod.getChallenges().onCustomCropHarvest(player, grade);
+        }
 
         ItemStack bonus = grade.createCropStack(info.item(), info.koreanName());
         serverLevel.addFreshEntity(new ItemEntity(

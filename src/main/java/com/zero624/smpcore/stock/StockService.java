@@ -416,6 +416,9 @@ public class StockService {
                 if (SmpCoreMod.getQuests() != null) {
                     SmpCoreMod.getQuests().onStockTraded(player);
                 }
+                if (SmpCoreMod.getChallenges() != null) {
+                    SmpCoreMod.getChallenges().onStockBuy(player, sym, quantity, totalCost);
+                }
             });
             return new BuyStockResult(BuyStatus.SUCCESS, quantity, price, totalCost);
         });
@@ -475,10 +478,15 @@ public class StockService {
                         "STOCK_SELL:" + sym + "x" + toSell + ":fee=" + fee
                 );
             }
+            final long soldQty = toSell;
+            final long soldGross = gross;
             db.runAfterCommit(() -> {
                 holdingsCache.remove(player.getUUID());
                 if (SmpCoreMod.getQuests() != null) {
                     SmpCoreMod.getQuests().onStockTraded(player);
+                }
+                if (SmpCoreMod.getChallenges() != null) {
+                    SmpCoreMod.getChallenges().onStockSell(player, sym, soldQty, soldGross);
                 }
             });
             return new SellStockResult(toSell, gross, fee, net);
@@ -578,6 +586,11 @@ public class StockService {
                     .append(Component.literal("2:1 액면 분할 실행! (주가 " + config.formatMoney(candidatePrice)
                             + " → " + config.formatMoney(newPrice) + ", 보유 수량 2배)")
                             .withStyle(ChatFormatting.GREEN)));
+            db.runAfterCommit(() -> {
+                if (SmpCoreMod.getChallenges() != null) {
+                    SmpCoreMod.getChallenges().onStockSplitOrMerge(symbol, true);
+                }
+            });
             return new SplitOutcome(newPrice, adjustedPrev);
         }
 
@@ -648,6 +661,11 @@ public class StockService {
                     .append(Component.literal("1:2 액면 병합 실행! (주가 " + config.formatMoney(beforePrice)
                             + " → " + config.formatMoney(newPrice) + ", 단주는 현금 정산)")
                             .withStyle(ChatFormatting.RED)));
+            db.runAfterCommit(() -> {
+                if (SmpCoreMod.getChallenges() != null) {
+                    SmpCoreMod.getChallenges().onStockSplitOrMerge(symbol, false);
+                }
+            });
             curPrice = newPrice;
             curPrev = adjustedPrev;
         }
@@ -663,6 +681,10 @@ public class StockService {
     }
     public StockState getState(StockDef def, StockProductMode mode) {
         return states.getOrDefault(mode.symbolFor(def.symbol()), new StockState(def.basePrice(), def.basePrice(), ""));
+    }
+    public long getCurrentPrice(String symbol) {
+        StockState st = states.get(symbol);
+        return st != null ? st.currentPrice() : 0L;
     }
     public long getSecondsUntilNextCycle() { return Math.max(0L, ticksUntilNextCycle / 20L); }
 }

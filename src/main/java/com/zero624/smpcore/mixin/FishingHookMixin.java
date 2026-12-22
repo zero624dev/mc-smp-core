@@ -30,6 +30,14 @@ public abstract class FishingHookMixin {
     @Unique
     private boolean smpcore$hadNibble = false;
 
+    @Inject(method = "pullEntity", at = @At("HEAD"))
+    private void smpcore$onPullEntity(Entity entity, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+        Player owner = this.getPlayerOwner();
+        if (owner instanceof ServerPlayer sp && SmpCoreMod.getChallenges() != null) {
+            SmpCoreMod.getChallenges().onHumanFishingPull(sp, entity);
+        }
+    }
+
     @Inject(method = "retrieve", at = @At("HEAD"))
     private void smpcore$captureNibble(ItemStack rod, CallbackInfoReturnable<Integer> cir) {
         this.smpcore$hadNibble = (this.hookedIn == null && this.nibble > 0);

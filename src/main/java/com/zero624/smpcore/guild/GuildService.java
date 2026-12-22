@@ -40,8 +40,8 @@ public class GuildService {
 
     public static class GuildData {
         public final long id;
-        public final String name;
-        public final String tag;
+        public String name;
+        public String tag;
         public GuildTagColor tagColor;
         public UUID leaderUuid;
         public String leaderName;
@@ -318,7 +318,7 @@ public class GuildService {
             }
             long newId;
             try (PreparedStatement ps = conn.prepareStatement(
-                    "INSERT INTO guilds (name, tag, tag_color, leader_uuid, leader_name, bank_balance, public_join, member_withdraw, created_at) VALUES (?, ?, 'DARK_AQUA', ?, ?, 0, 0, 0, ?)",
+                    "INSERT INTO guilds (name, tag, tag_color, leader_uuid, leader_name, bank_balance, public_join, member_withdraw, created_at) VALUES (?, ?, 'DARK_AQUA', ?, ?, 0, 0, 1, ?)",
                     Statement.RETURN_GENERATED_KEYS)) {
                 ps.setString(1, name);
                 ps.setString(2, tag);
@@ -345,7 +345,7 @@ public class GuildService {
                 del.executeUpdate();
             }
 
-            GuildData created = new GuildData(newId, name, tag, GuildTagColor.DARK_AQUA, uuid, playerName, 0L, false, false, now);
+            GuildData created = new GuildData(newId, name, tag, GuildTagColor.DARK_AQUA, uuid, playerName, 0L, false, true, now);
             GuildMember leader = new GuildMember(uuid, newId, playerName, GuildRole.LEADER, now);
             db.runAfterCommit(() -> {
                 guildsById.put(newId, created);
@@ -588,6 +588,96 @@ public class GuildService {
     }
 
     // ---- Settings & Member Management ----
+
+    public String renameGuild(ServerPlayer actor, String newName) {
+        if (newName == null) return "길드 이름을 입력해주세요.";
+        String trimmed = newName.trim();
+        GuildMember mem = getMember(actor.getUUID());
+        if (mem == null || mem.role() != GuildRole.LEADER) {
+            return "길드장만 길드 이름을 변경할 수 있습니다.";
+        }
+        GuildData g = guildsById.get(mem.guildId());
+        if (g == null) return "길드를 찾을 수 없습니다.";
+        if (!VALID_NAME.matcher(trimmed).matches()) {
+            return "길드 이름은 한글/영문/숫자 2~12자여야 합니다.";
+        }
+        if (g.name.equals(trimmed)) {
+            return "현재와 동일한 길드 이름입니다.";
+        }
+        for (GuildData other : guildsById.values()) {
+            if (other.id != g.id && other.name.equalsIgnoreCase(trimmed)) {
+                return "이미 사용 중인 길드 이름입니다.";
+            }
+        }
+        String oldName = g.name;
+        db.executeInTransaction(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement("UPDATE guilds SET name = ? WHERE id = ?")) {
+                ps.setString(1, trimmed);
+                ps.setLong(2, g.id);
+                ps.executeUpdate();
+            }
+            db.runAfterCommit(() -> g.name = trimmed);
+            return null;
+        });
+
+        MinecraftServer server = actor.level().getServer();
+        broadcastGuild(server, g.id, Component.literal("✦ 길드 이름이 ")
+                .withStyle(ChatFormatting.GRAY)
+                .append(Component.literal(oldName).withStyle(ChatFormatting.WHITE))
+                .append(Component.literal(" → ").withStyle(ChatFormatting.GRAY))
+                .append(Component.literal(trimmed).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
+                .append(Component.literal("으로 변경되었습니다!").withStyle(ChatFormatting.GRAY)));
+        return null;
+    }
+
+    public String setTag(ServerPlayer actor, String newTag) {
+        if (newTag == null) return "길드 태그를 입력해주세요.";
+        String trimmed = newTag.trim();
+        GuildMember mem = getMember(actor.getUUID());
+        if (mem == null || mem.role() != GuildRole.LEADER) {
+            return "길드장만 길드 태그를 변경할 수 있습니다.";
+        }
+        GuildData g = guildsById.get(mem.guildId());
+        if (g == null) return "길드를 찾을 수 없습니다.";
+        if (!VALID_TAG.matcher(trimmed).matches()) {
+            return "길드 태그는 한글/영문/숫자 2~4자여야 합니다.";
+        }
+        if (g.tag.equals(trimmed)) {
+            return "현재와 동일한 길드 태그입니다.";
+        }
+        for (GuildData other : guildsById.values()) {
+            if (other.id != g.id && other.tag.equalsIgnoreCase(trimmed)) {
+                return "이미 사용 중인 길드 태그입니다.";
+            }
+        }
+        String oldTag = g.tag;
+        db.executeInTransaction(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement("UPDATE guilds SET tag = ? WHERE id = ?")) {
+                ps.setString(1, trimmed);
+                ps.setLong(2, g.id);
+                ps.executeUpdate();
+            }
+            db.runAfterCommit(() -> g.tag = trimmed);
+            return null;
+        });
+
+        MinecraftServer server = actor.level().getServer();
+        if (server != null) {
+            for (GuildMember m : getMembers(g.id)) {
+                ServerPlayer sp = server.getPlayerList().getPlayer(m.uuid());
+                if (sp != null) {
+                    refreshAppearance(sp);
+                }
+            }
+            broadcastGuild(server, g.id, Component.literal("✦ 길드 태그가 ")
+                    .withStyle(ChatFormatting.GRAY)
+                    .append(Component.literal("[" + oldTag + "]").withStyle(ChatFormatting.WHITE))
+                    .append(Component.literal(" → ").withStyle(ChatFormatting.GRAY))
+                    .append(Component.literal("[" + trimmed + "]").withStyle(g.tagColor.formatting(), ChatFormatting.BOLD))
+                    .append(Component.literal("으로 변경되었습니다!").withStyle(ChatFormatting.GRAY)));
+        }
+        return null;
+    }
 
     public String setTagColor(ServerPlayer actor, GuildTagColor color) {
         if (color == null) return "잘못된 색상입니다.";
@@ -878,8 +968,7 @@ public class GuildService {
     // ---- Shared Guild Bank ----
 
     public boolean canWithdrawBank(GuildData guild, GuildMember member) {
-        if (guild == null || member == null) return false;
-        return member.role().canManageMembers() || guild.memberWithdraw;
+        return guild != null && member != null;
     }
 
     public String depositBank(ServerPlayer player, long amount) {

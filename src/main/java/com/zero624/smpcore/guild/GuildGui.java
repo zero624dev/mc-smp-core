@@ -139,8 +139,7 @@ public class GuildGui extends SimpleGui {
         this.setSlot(12, new GuiElementBuilder(Items.GOLD_BLOCK)
                 .setName(Component.literal("길드 공용 은행").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("현재 잔액: " + config.formatMoney(guild.bankBalance)).withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
-                .addLoreLine(Component.literal("일반 길드원 출금: " + (guild.memberWithdraw ? "허용" : "불가 (임원 전용)"))
-                        .withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("출금 권한: 모든 길드원 자유 입출금 가능").withStyle(ChatFormatting.GREEN))
                 .addLoreLine(Component.literal("▶ 클릭하여 입출금 및 내역 보기").withStyle(ChatFormatting.YELLOW))
                 .setCallback(type -> {
                     if (!isNormalClick(type)) return;
@@ -216,7 +215,8 @@ public class GuildGui extends SimpleGui {
                                 .withStyle(guild.tagColor.formatting(), ChatFormatting.BOLD)))
                 .addLoreLine(Component.literal("채팅·Tab·길드챗에 표시되는 길드 태그 색상을 무료로 변경합니다.")
                         .withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("명령어: /guild color").withStyle(ChatFormatting.AQUA))
+                .addLoreLine(Component.literal("색상 변경: /guild color").withStyle(ChatFormatting.AQUA))
+                .addLoreLine(Component.literal("이름/태그 변경(길드장): /guild rename <이름> | /guild tag <태그>").withStyle(ChatFormatting.YELLOW))
                 .addLoreLine(Component.literal("▶ 클릭하여 색상 선택 GUI 열기").withStyle(ChatFormatting.YELLOW))
                 .setCallback(type -> {
                     if (!isNormalClick(type)) return;

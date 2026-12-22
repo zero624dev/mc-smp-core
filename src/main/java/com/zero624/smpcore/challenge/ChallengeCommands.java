@@ -57,6 +57,28 @@ public final class ChallengeCommands {
                             }
                             return 1;
                         })
+                        .then(Commands.literal("join")
+                                .executes(ctx -> {
+                                    ServerPlayer sp = ctx.getSource().getPlayerOrException();
+                                    String err = challenges.joinGathering(sp);
+                                    if (err != null) {
+                                        ctx.getSource().sendFailure(Component.literal("[챌린지] " + err));
+                                        return 0;
+                                    }
+                                    ctx.getSource().sendSuccess(() -> Component.literal("[챌린지] 아레나에 참가했습니다! (이탈: /challenge leave)")
+                                            .withStyle(ChatFormatting.GREEN), false);
+                                    return 1;
+                                }))
+                        .then(Commands.literal("leave")
+                                .executes(ctx -> {
+                                    ServerPlayer sp = ctx.getSource().getPlayerOrException();
+                                    String err = challenges.leaveGathering(sp);
+                                    if (err != null) {
+                                        ctx.getSource().sendFailure(Component.literal("[챌린지] " + err));
+                                        return 0;
+                                    }
+                                    return 1;
+                                }))
                         .then(Commands.literal("mute")
                                 .executes(ctx -> {
                                     ServerPlayer sp = ctx.getSource().getPlayerOrException();

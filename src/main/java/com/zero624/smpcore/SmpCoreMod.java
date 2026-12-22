@@ -95,7 +95,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
         XpMendingHandler.register();
         CustomFarmingHandler.register();
 
-        // Phase 3: Random Stunt Challenges (24) & Codex
+        // Phase 3: Random Stunt Challenges (22) & Codex
         challengeService = new ChallengeService(database, economyService, config);
         challengeService.registerEvents();
         codexService = new CodexService(database, economyService, config);
@@ -243,7 +243,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
         });
 
         ServerLifecycleEvents.SERVER_STARTED.register(server ->
-                LOGGER.info("SMP Core ready on Minecraft {} (Economy, Shop, Enchants, 24 Challenges, Codex, Stocks, Auction, Cosmetics, Server Goals, Quests, Guilds active)",
+                LOGGER.info("SMP Core ready on Minecraft {} (Economy, Shop, Enchants, 22 Challenges, Codex, Stocks, Auction, Cosmetics, Server Goals, Quests, Guilds active)",
                         server.getServerVersion())
         );
     }

@@ -536,6 +536,9 @@ public class EnchantShopGui extends SimpleGui {
             lastOutcomeLabel = "✦ " + type.displayName();
             consecutiveFails++;
             consecutiveFailCost += type.cost();
+            if (com.zero624.smpcore.SmpCoreMod.getChallenges() != null) {
+                com.zero624.smpcore.SmpCoreMod.getChallenges().onEnhanceFail(player, type.cost());
+            }
             SoundHelper.play(player, SoundEvents.ANVIL_LAND, 0.6f, 0.7f);
             player.sendSystemMessage(Component.literal("[강화소] ")
                     .withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD)
@@ -763,6 +766,9 @@ public class EnchantShopGui extends SimpleGui {
             lastOutcomeLabel = "[" + def.tier().label + "] " + def.name() + " Lv." + nextLevel;
             consecutiveFails++;
             consecutiveFailCost += cost;
+            if (com.zero624.smpcore.SmpCoreMod.getChallenges() != null) {
+                com.zero624.smpcore.SmpCoreMod.getChallenges().onEnhanceFail(player, cost);
+            }
             SoundHelper.play(player, SoundEvents.ANVIL_LAND, 0.6f, 0.7f);
             if (rate <= 0.10) {
                 // Avoid flooding chat during rapid low-odds/overcap attempts; GUI slot 6 also tracks full streak

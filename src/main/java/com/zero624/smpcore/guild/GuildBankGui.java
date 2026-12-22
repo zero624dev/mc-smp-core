@@ -130,23 +130,14 @@ public class GuildBankGui extends SimpleGui {
                     new GuildGui(player, guilds, economy, config).open();
                 }));
 
-        // Leader toggle for general member withdrawal (slot 31)
-        if (me.role() == GuildRole.LEADER) {
-            GuiElementBuilder permBtn = new GuiElementBuilder(guild.memberWithdraw ? Items.DYE.lime() : Items.DYE.red())
-                    .setName(Component.literal("일반 길드원 출금 권한: ")
-                            .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD)
-                            .append(Component.literal(guild.memberWithdraw ? "허용" : "임원 전용")
-                                    .withStyle(guild.memberWithdraw ? ChatFormatting.GREEN : ChatFormatting.RED, ChatFormatting.BOLD)))
-                    .addLoreLine(Component.literal("▶ 클릭하여 일반 길드원 출금 허용/차단 전환").withStyle(ChatFormatting.GRAY))
-                    .setCallback(type -> {
-                        if (!isNormalClick(type)) return;
-                        guilds.toggleMemberWithdraw(player);
-                        SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.6f, 1.1f);
-                        refreshUi();
-                    });
-            if (guild.memberWithdraw) permBtn.glow();
-            this.setSlot(31, permBtn);
-        }
+        // Bank access info (slot 31)
+        this.setSlot(31, new GuiElementBuilder(Items.DYE.lime())
+                .glow()
+                .setName(Component.literal("길드 은행 출금 권한: ")
+                        .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD)
+                        .append(Component.literal("전체 길드원 허용")
+                                .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD)))
+                .addLoreLine(Component.literal("모든 길드원이 길드 은행 잔액을 자유롭게 입출금할 수 있습니다.").withStyle(ChatFormatting.GRAY)));
     }
 
     private void placeDepositBtn(int slot, long amount, net.minecraft.world.item.Item icon) {

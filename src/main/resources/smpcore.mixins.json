@@ -15,7 +15,10 @@
     "CartographyTableMenuMixin",
     "CrafterBlockMixin",
     "PlayerDisplayNameMixin",
-    "ServerPlayerTabListMixin"
+    "ServerPlayerTabListMixin",
+    "PlayerConsumeMixin",
+    "LivingEntityConsumeMixin",
+    "ServerPlayerTeleportMixin"
   ],
   "injectors": {
     "defaultRequire": 1

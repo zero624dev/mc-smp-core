@@ -231,6 +231,10 @@ public final class CustomEnchantHandler {
         }
     }
 
+    public static boolean isAreaMining() {
+        return RECURSING_AREA.get();
+    }
+
     private static void tryAreaMine(ServerLevel serverLevel, ServerPlayer serverPlayer, BlockPos pos, ItemStack tool) {
         if (RECURSING_AREA.get() || serverPlayer.isShiftKeyDown() || tool.isEmpty()) {
             return;

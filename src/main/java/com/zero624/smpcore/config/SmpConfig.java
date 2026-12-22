@@ -54,9 +54,20 @@ public class SmpConfig {
 
     // Stunt Challenge settings
     public int challengeMinPlayers = 4;
+    public int challengeMinPlayersGathering = 6;
+    public int challengeMinPlayersEconomy = 5;
     public int challengeMinIntervalMinutes = 10;
     public int challengeMaxIntervalMinutes = 10;
     public int challengePrepSeconds = 120;
+    public String gatheringArenaWorld = "minecraft:overworld";
+    public double gatheringArenaX = 0.5;
+    public double gatheringArenaY = 64.0;
+    public double gatheringArenaZ = 0.5;
+    public double gatheringArenaRadius = 60.0;
+    public int gatheringReturnGraceSeconds = 3;
+    public String gluttonyMode = "VARIETY"; // VARIETY or CALORIE
+    public int mobTrainMaxPerType = 10;
+    public long stockLossMinInvestGold = 500L;
 
     // Stock Market settings
     public int stockCycleMinutes = 5;

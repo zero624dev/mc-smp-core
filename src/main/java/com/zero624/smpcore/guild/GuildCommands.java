@@ -180,6 +180,32 @@ public final class GuildCommands {
                                                             + "을(를) 출금했습니다.").withStyle(ChatFormatting.YELLOW), false);
                                                     return 1;
                                                 }))))
+                        .then(Commands.literal("rename")
+                                .then(Commands.argument("name", StringArgument.word())
+                                        .executes(ctx -> {
+                                            ServerPlayer sp = ctx.getSource().getPlayerOrException();
+                                            String newName = StringArgument.getString(ctx, "name");
+                                            String err = guilds.renameGuild(sp, newName);
+                                            if (err != null) {
+                                                ctx.getSource().sendFailure(Component.literal("[길드] " + err));
+                                                return 0;
+                                            }
+                                            SoundHelper.play(sp, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.7f, 1.3f);
+                                            return 1;
+                                        })))
+                        .then(Commands.literal("tag")
+                                .then(Commands.argument("tag", StringArgument.word())
+                                        .executes(ctx -> {
+                                            ServerPlayer sp = ctx.getSource().getPlayerOrException();
+                                            String newTag = StringArgument.getString(ctx, "tag");
+                                            String err = guilds.setTag(sp, newTag);
+                                            if (err != null) {
+                                                ctx.getSource().sendFailure(Component.literal("[길드] " + err));
+                                                return 0;
+                                            }
+                                            SoundHelper.play(sp, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.7f, 1.3f);
+                                            return 1;
+                                        })))
                         .then(Commands.literal("color")
                                 .executes(ctx -> {
                                     ServerPlayer sp = ctx.getSource().getPlayerOrException();

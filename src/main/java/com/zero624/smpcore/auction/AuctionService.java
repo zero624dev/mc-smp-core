@@ -126,6 +126,9 @@ public class AuctionService {
         if (stack.isEmpty()) {
             return "등록할 아이템을 슬롯에 넣어주세요.";
         }
+        if (com.zero624.smpcore.challenge.ChallengeService.isBombTag(stack)) {
+            return "챌린지 폭탄 아이템은 거래소에 등록할 수 없습니다.";
+        }
 
         String encoded;
         try {

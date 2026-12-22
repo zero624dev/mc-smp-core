@@ -354,7 +354,7 @@ public class DatabaseManager implements AutoCloseable {
                     leader_name TEXT NOT NULL,
                     bank_balance INTEGER NOT NULL DEFAULT 0,
                     public_join INTEGER NOT NULL DEFAULT 0,
-                    member_withdraw INTEGER NOT NULL DEFAULT 0,
+                    member_withdraw INTEGER NOT NULL DEFAULT 1,
                     created_at INTEGER NOT NULL
                 );
                 """);
@@ -421,6 +421,21 @@ public class DatabaseManager implements AutoCloseable {
                     slot INTEGER NOT NULL,
                     item_nbt TEXT NOT NULL,
                     PRIMARY KEY (guild_id, slot)
+                );
+                """);
+
+            // Gathering challenge return points (crash/disconnect safe restoration)
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS challenge_return_points (
+                    player_uuid TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    world_id TEXT NOT NULL,
+                    x REAL NOT NULL,
+                    y REAL NOT NULL,
+                    z REAL NOT NULL,
+                    yaw REAL NOT NULL,
+                    pitch REAL NOT NULL,
+                    joined_at INTEGER NOT NULL
                 );
                 """);
         }
