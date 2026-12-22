@@ -36,6 +36,8 @@ public final class StockCommands {
                                 .requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
                                 .executes(ctx -> {
                                     stocks.refreshMarket(ctx.getSource().getServer());
+                                    ctx.getSource().sendSuccess(() -> Component.literal("[주식] 증시 시세가 즉시 갱신되었습니다.")
+                                            .withStyle(ChatFormatting.GREEN), true);
                                     return 1;
                                 }))
         );

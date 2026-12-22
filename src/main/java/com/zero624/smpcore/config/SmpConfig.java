@@ -71,7 +71,13 @@ public class SmpConfig {
 
     // Stock Market settings
     public int stockCycleMinutes = 5;
-    public double stockSellFeeRate = 0.01;
+    public double stockSellFeeRate = 0.01; // legacy fallback
+    public double stockNormalSellFeeRate = 0.02;      // 2% sell fee for NORMAL stocks
+    public double stockDerivativeSellFeeRate = 0.04;  // 4% sell fee for _INV1, _LEV2, _INV2
+    public double stockDailyDividendRate = 0.01;      // 1% daily dividend on net-long NORMAL holdings
+    public long stockDailyDividendCap = 0L;           // 0 = unlimited per account
+    public int stockNewsIntervalCycles = 3;           // 1 news catalyst every N cycles (3 = 15m)
+    public long stockQuestMinTradeValue = 1000L;      // min trade gold to count toward stock quests
     public long stockMaxSharesPerSymbol = 100_000L;
 
     // Server-Wide Goal settings

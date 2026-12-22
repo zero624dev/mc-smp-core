@@ -5,7 +5,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 
 public enum StockProductMode {
-    NORMAL("", "일반 (1x)", "기초 종목 등락률 ×1배", 1.0, Items.EMERALD, ChatFormatting.GREEN),
+    NORMAL("", "일반 (1x)", "기초 종목 등락률 ×1배 · 매일 1% 배당 (인버스 헤지분 제외)", 1.0, Items.EMERALD, ChatFormatting.GREEN),
     INVERSE_1X("_INV1", "인버스 (-1x)", "기초 종목 하락 시 수익 (등락률 ×-1배)", -1.0, Items.AMETHYST_SHARD, ChatFormatting.LIGHT_PURPLE),
     LEVERAGE_2X("_LEV2", "레버리지 (2x)", "기초 종목 등락률 ×2배 (고수익·고위험)", 2.0, Items.GOLD_INGOT, ChatFormatting.GOLD),
     INVERSE_2X("_INV2", "인버스 2배 (-2x)", "기초 종목 하락 시 2배 수익 (곱버스)", -2.0, Items.REDSTONE, ChatFormatting.RED);

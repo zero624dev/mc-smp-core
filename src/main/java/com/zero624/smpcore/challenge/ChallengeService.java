@@ -700,17 +700,18 @@ public class ChallengeService {
         updateLiveStockLossScore(sp);
     }
 
-    /** Called from StockService when a 2:1 split or 1:2 merge occurs. */
-    public void onStockSplitOrMerge(String symbol, boolean isSplit2To1, long mergeBeforePrice) {
+    /** Called from StockService when a 2:1 split or 1:N merge occurs. */
+    public void onStockSplitOrMerge(String symbol, boolean isSplit2To1, long ratio, long mergeBeforePrice) {
         if (phase != Phase.ACTIVE || currentType != ChallengeType.STOCK_LOSS_KING) return;
+        long safeRatio = Math.max(2L, ratio);
         for (Map<String, SymbolTrack> map : stockTracks.values()) {
             map.computeIfPresent(symbol, (s, t) -> {
                 if (isSplit2To1) {
-                    return new SymbolTrack(t.boughtQty() * 2L, t.boughtCost(), t.realizedGross());
+                    return new SymbolTrack(t.boughtQty() * safeRatio, t.boughtCost(), t.realizedGross());
                 } else {
-                    long remainder = t.boughtQty() % 2L;
+                    long remainder = t.boughtQty() % safeRatio;
                     long oddRefundGross = remainder * Math.max(0L, mergeBeforePrice);
-                    return new SymbolTrack(t.boughtQty() / 2L, t.boughtCost(), t.realizedGross() + oddRefundGross);
+                    return new SymbolTrack(t.boughtQty() / safeRatio, t.boughtCost(), t.realizedGross() + oddRefundGross);
                 }
             });
         }

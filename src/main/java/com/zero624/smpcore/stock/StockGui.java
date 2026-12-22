@@ -30,6 +30,7 @@ public class StockGui extends SimpleGui {
     private long cachedBalance = 0L;
     private Map<String, StockService.Holding> cachedHoldings = Map.of();
     private int tickCounter = 0;
+    private long lastTradeClickMs = 0L;
 
     public StockGui(ServerPlayer player, StockService stocks, EconomyService economy, SmpConfig config) {
         super(MenuType.GENERIC_9x4, player, false);
@@ -104,8 +105,8 @@ public class StockGui extends SimpleGui {
                         .append(Component.literal(muted ? "OFF" : "ON")
                                 .withStyle(muted ? ChatFormatting.RED : ChatFormatting.GREEN, ChatFormatting.BOLD)))
                 .addLoreLine(Component.literal(muted
-                        ? "5분마다 출력되는 [증시 속보] 숨김 중 (/stock mute)"
-                        : "5분마다 출력되는 [증시 속보] 수신 중 (/stock mute)").withStyle(ChatFormatting.GRAY))
+                        ? config.stockCycleMinutes + "분마다 출력되는 [증시 속보] 숨김 중 (/stock mute)"
+                        : config.stockCycleMinutes + "분마다 출력되는 [증시 속보] 수신 중 (/stock mute)").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal(muted ? "▶ 클릭하여 알림 켜기 (ON)" : "▶ 클릭하여 알림 끄기 (OFF)")
                         .withStyle(muted ? ChatFormatting.GREEN : ChatFormatting.RED))
                 .setCallback(type -> {
@@ -303,6 +304,54 @@ public class StockGui extends SimpleGui {
                         .withStyle(ChatFormatting.AQUA));
                 el.addLoreLine(Component.literal(String.format("평가 수익률: %+.1f%%", pnlPct))
                         .withStyle(pnlPct >= 0 ? ChatFormatting.GREEN : ChatFormatting.RED));
+                if (currentMode == StockProductMode.NORMAL && config.stockDailyDividendRate > 0.0) {
+                    long posVal;
+                    try {
+                        posVal = Math.multiplyExact(st.currentPrice(), h.shares());
+                    } catch (ArithmeticException e) {
+                        posVal = Long.MAX_VALUE;
+                    }
+                    String inv1Sym = StockProductMode.INVERSE_1X.symbolFor(def.symbol());
+                    String inv2Sym = StockProductMode.INVERSE_2X.symbolFor(def.symbol());
+                    StockService.Holding hInv1 = holdings.get(inv1Sym);
+                    StockService.Holding hInv2 = holdings.get(inv2Sym);
+                    long inv1Val = 0L;
+                    if (hInv1 != null && hInv1.shares() > 0) {
+                        try {
+                            inv1Val = Math.multiplyExact(stocks.getCurrentPrice(inv1Sym), hInv1.shares());
+                        } catch (ArithmeticException e) {
+                            inv1Val = Long.MAX_VALUE;
+                        }
+                    }
+                    long inv2Val = 0L;
+                    if (hInv2 != null && hInv2.shares() > 0) {
+                        try {
+                            inv2Val = Math.multiplyExact(stocks.getCurrentPrice(inv2Sym), hInv2.shares());
+                        } catch (ArithmeticException e) {
+                            inv2Val = Long.MAX_VALUE;
+                        }
+                    }
+                    long inv2Exp;
+                    try {
+                        inv2Exp = Math.multiplyExact(inv2Val, 2L);
+                    } catch (ArithmeticException e) {
+                        inv2Exp = Long.MAX_VALUE;
+                    }
+                    long hedgeExp;
+                    try {
+                        hedgeExp = Math.addExact(inv1Val, inv2Exp);
+                    } catch (ArithmeticException e) {
+                        hedgeExp = Long.MAX_VALUE;
+                    }
+                    long netLong = Math.max(0L, posVal - hedgeExp);
+                    long estDiv = Math.round((double) netLong * Math.max(0.0, config.stockDailyDividendRate));
+                    if (config.stockDailyDividendCap > 0L) {
+                        estDiv = Math.min(estDiv, config.stockDailyDividendCap);
+                    }
+                    el.addLoreLine(Component.literal("예상 일일 배당금: +" + config.formatMoney(estDiv)
+                            + (hedgeExp > 0 ? " (인버스 헤지 차감 반영)" : " (인버스 헤지분 제외)"))
+                            .withStyle(estDiv > 0 ? ChatFormatting.GOLD : ChatFormatting.DARK_GRAY));
+                }
             } else {
                 el.addLoreLine(Component.literal("보유 수량: 0주").withStyle(ChatFormatting.DARK_GRAY));
             }
@@ -317,6 +366,11 @@ public class StockGui extends SimpleGui {
             StockProductMode selectedMode = currentMode;
             el.setCallback(type -> {
                 if (!isNormalClick(type)) return;
+                long nowMs = System.currentTimeMillis();
+                if (nowMs - lastTradeClickMs < 150L) {
+                    return;
+                }
+                lastTradeClickMs = nowMs;
                 // Always read LIVE state so an open GUI never trades on a stale price
                 StockService.StockState liveSt = stocks.getState(def, selectedMode);
                 if (type.isLeft) {
@@ -341,6 +395,9 @@ public class StockGui extends SimpleGui {
                     StockService.BuyStockResult res = stocks.buyShares(player, def, selectedMode, qty);
                     switch (res.status()) {
                         case SUCCESS -> {
+                            if (allInBuyMode) {
+                                allInBuyMode = false;
+                            }
                             refreshCache();
                             SoundHelper.play(player, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.7f, 1.2f);
                             player.sendSystemMessage(Component.literal("[주식] " + displayName + " "
@@ -358,7 +415,11 @@ public class StockGui extends SimpleGui {
                             SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
                             player.sendSystemMessage(Component.literal("[주식] 잔액이 부족합니다.").withStyle(ChatFormatting.RED));
                         }
-                        default -> SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
+                        case INVALID_AMOUNT -> {
+                            SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.7f, 1.0f);
+                            player.sendSystemMessage(Component.literal("[주식] 유효하지 않은 매수 수량입니다. (금액 오버플로우 또는 0 이하)")
+                                    .withStyle(ChatFormatting.RED));
+                        }
                     }
                 } else if (type.isRight) {
                     long qty = type.shift ? Long.MAX_VALUE : 1L;
@@ -401,8 +462,9 @@ public class StockGui extends SimpleGui {
         // Update title AFTER populating slots so forceUpdateAll sends fresh slots without 1-tick flash
         if (updateTitle || !titleInitialized) {
             titleInitialized = true;
+            double activeFee = stocks.getSellFeeRate(currentMode);
             this.setTitle(Component.literal("SMP 주식 거래소 [" + currentMode.label() + "] (수수료 "
-                    + formatPercent(Math.max(0.0, config.stockSellFeeRate) * 100.0) + ")")
+                    + formatPercent(activeFee * 100.0) + ")")
                     .withStyle(ChatFormatting.DARK_BLUE, ChatFormatting.BOLD));
         }
     }
