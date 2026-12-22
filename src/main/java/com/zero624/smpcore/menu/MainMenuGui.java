@@ -5,17 +5,23 @@ import com.zero624.smpcore.auction.AuctionGui;
 import com.zero624.smpcore.auction.AuctionService;
 import com.zero624.smpcore.challenge.ChallengeService;
 import com.zero624.smpcore.challenge.ChallengeType;
-import com.zero624.smpcore.claim.ClaimMapGui;
-import com.zero624.smpcore.claim.ClaimMovementHandler;
-import com.zero624.smpcore.claim.ClaimService;
 import com.zero624.smpcore.codex.CodexGui;
 import com.zero624.smpcore.codex.CodexService;
 import com.zero624.smpcore.config.SmpConfig;
+import com.zero624.smpcore.cosmetic.CosmeticGui;
+import com.zero624.smpcore.cosmetic.CosmeticService;
 import com.zero624.smpcore.economy.EconomyCommands;
 import com.zero624.smpcore.economy.EconomyService;
 import com.zero624.smpcore.enchant.CustomEnchantToggleGui;
 import com.zero624.smpcore.enchant.EnchantShopGui;
 import com.zero624.smpcore.enchant.XpMendingHandler;
+import com.zero624.smpcore.goal.ServerBuffType;
+import com.zero624.smpcore.goal.ServerGoalGui;
+import com.zero624.smpcore.goal.ServerGoalService;
+import com.zero624.smpcore.guild.GuildGui;
+import com.zero624.smpcore.guild.GuildService;
+import com.zero624.smpcore.quest.QuestGui;
+import com.zero624.smpcore.quest.QuestService;
 import com.zero624.smpcore.shop.DynamicShopService;
 import com.zero624.smpcore.shop.ShopCategory;
 import com.zero624.smpcore.shop.ShopGui;
@@ -24,14 +30,14 @@ import com.zero624.smpcore.stock.StockDef;
 import com.zero624.smpcore.stock.StockGui;
 import com.zero624.smpcore.stock.StockProductMode;
 import com.zero624.smpcore.stock.StockService;
+import com.zero624.smpcore.util.SoundHelper;
+import com.zero624.smpcore.util.XpHelper;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
 import eu.pb4.sgui.api.gui.SimpleGui;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import com.zero624.smpcore.util.SoundHelper;
-import com.zero624.smpcore.util.XpHelper;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.MenuType;
@@ -50,8 +56,11 @@ public class MainMenuGui extends SimpleGui {
     private final CodexService codex;
     private final StockService stocks;
     private final AuctionService auction;
-    private final ClaimService claims;
-    private final ClaimMovementHandler claimMovement;
+    private final CosmeticService cosmetics;
+    private final ServerGoalService serverGoals;
+    private final QuestService quests;
+    private final GuildService guilds;
+
     private boolean titleInitialized = false;
     private long sellAllConfirmArmedAtMs = 0L;
     private long sellAllConfirmUntilMs = 0L;
@@ -61,6 +70,7 @@ public class MainMenuGui extends SimpleGui {
     private long cachedStockVal = 0L;
     private int cachedClaimableMilestones = 0;
     private int cachedExpiredAuctions = 0;
+    private int cachedClaimableQuests = 0;
     private int tickCounter = 0;
 
     public static void openFor(ServerPlayer player) {
@@ -74,8 +84,10 @@ public class MainMenuGui extends SimpleGui {
                 SmpCoreMod.getCodex(),
                 SmpCoreMod.getStocks(),
                 SmpCoreMod.getAuction(),
-                SmpCoreMod.getClaims(),
-                SmpCoreMod.getClaimMovement()
+                SmpCoreMod.getCosmetics(),
+                SmpCoreMod.getServerGoals(),
+                SmpCoreMod.getQuests(),
+                SmpCoreMod.getGuilds()
         ).open();
     }
 
@@ -88,10 +100,12 @@ public class MainMenuGui extends SimpleGui {
             CodexService codex,
             StockService stocks,
             AuctionService auction,
-            ClaimService claims,
-            ClaimMovementHandler claimMovement
+            CosmeticService cosmetics,
+            ServerGoalService serverGoals,
+            QuestService quests,
+            GuildService guilds
     ) {
-        super(MenuType.GENERIC_9x4, player, false);
+        super(MenuType.GENERIC_9x5, player, false);
         this.config = config;
         this.economy = economy;
         this.shop = shop;
@@ -99,8 +113,10 @@ public class MainMenuGui extends SimpleGui {
         this.codex = codex;
         this.stocks = stocks;
         this.auction = auction;
-        this.claims = claims;
-        this.claimMovement = claimMovement;
+        this.cosmetics = cosmetics;
+        this.serverGoals = serverGoals;
+        this.quests = quests;
+        this.guilds = guilds;
         refreshDbCache();
         refreshUi();
     }
@@ -110,6 +126,7 @@ public class MainMenuGui extends SimpleGui {
         this.cachedStockVal = computeTotalStockValue();
         this.cachedClaimableMilestones = codex.countClaimableMilestones(player.getUUID());
         this.cachedExpiredAuctions = auction.countExpiredPlayerListings(player.getUUID());
+        this.cachedClaimableQuests = quests != null ? quests.countClaimable(player.getUUID()) : 0;
     }
 
     private static boolean isNormalClick(ClickType type) {
@@ -156,14 +173,16 @@ public class MainMenuGui extends SimpleGui {
 
     private void updateSummarySlots() {
         int codexPct = codex.getCompletionPercent(player.getUUID());
-        int claimedChunks = claims != null ? claims.getOwnedChunkCount(player.getUUID()) : 0;
+        GuildService.GuildData myGuild = guilds != null ? guilds.getPlayerGuild(player.getUUID()) : null;
+        String guildText = myGuild != null ? ("[" + myGuild.tag + "] " + myGuild.name) : "없음";
+
         this.setSlot(4, new GuiElementBuilder(Items.NETHER_STAR)
                 .glow()
                 .setName(Component.literal(player.getName().getString() + "님의 정보")
                         .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("보유 골드: " + config.formatMoney(cachedBalance)).withStyle(ChatFormatting.YELLOW))
                 .addLoreLine(Component.literal("주식 평가액: " + config.formatMoney(cachedStockVal)).withStyle(ChatFormatting.AQUA))
-                .addLoreLine(Component.literal("보유 영토: " + claimedChunks + "청크").withStyle(ChatFormatting.GREEN))
+                .addLoreLine(Component.literal("소속 길드: " + guildText).withStyle(ChatFormatting.DARK_AQUA))
                 .addLoreLine(Component.literal("도감 달성률: " + codexPct + "%").withStyle(ChatFormatting.GREEN)));
 
         GuiElementBuilder ahBtn = new GuiElementBuilder(Items.CHEST)
@@ -197,6 +216,48 @@ public class MainMenuGui extends SimpleGui {
                     new CodexGui(player, codex, config).open();
                 });
         this.setSlot(16, codexBtn);
+
+        // Quests button (slot 19)
+        if (quests != null) {
+            GuiElementBuilder questBtn = new GuiElementBuilder(Items.WRITABLE_BOOK)
+                    .setName(Component.literal("개인 퀘스트").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+                    .addLoreLine(Component.literal("순환 퀘스트 3종 (1~2시간) + 일일 퀘스트 3종 (/quest)").withStyle(ChatFormatting.GRAY))
+                    .addLoreLine(Component.literal("일일 3종 올클리어 보너스: +" + config.formatMoney(config.questDailyAllClearBonus))
+                            .withStyle(ChatFormatting.YELLOW));
+            if (cachedClaimableQuests > 0) {
+                questBtn.glow();
+                questBtn.addLoreLine(Component.literal("★ 수령 가능한 퀘스트 보상 " + cachedClaimableQuests + "개!")
+                        .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD));
+            }
+            questBtn.addLoreLine(Component.literal("▶ 클릭하여 열기").withStyle(ChatFormatting.YELLOW))
+                    .setCallback(() -> {
+                        SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
+                        new QuestGui(player, quests, economy, config).open();
+                    });
+            this.setSlot(19, questBtn);
+        }
+
+        // Guild button (slot 21)
+        if (guilds != null) {
+            GuiElementBuilder guildBtn = new GuiElementBuilder(myGuild != null ? Items.SHIELD : Items.PAPER)
+                    .setName(Component.literal(myGuild != null ? ("내 길드: [" + myGuild.tag + "] " + myGuild.name) : "길드 시스템")
+                            .withStyle(ChatFormatting.DARK_AQUA, ChatFormatting.BOLD));
+            if (myGuild != null) {
+                guildBtn.glow();
+                guildBtn.addLoreLine(Component.literal("인원: " + guilds.getMemberCount(myGuild.id) + "/" + config.guildMaxMembers
+                        + "명 | 은행: " + config.formatMoney(myGuild.bankBalance)).withStyle(ChatFormatting.AQUA));
+                guildBtn.addLoreLine(Component.literal("공유 45칸 창고·은행·길드챗 (/guild, /gc)").withStyle(ChatFormatting.GRAY));
+            } else {
+                guildBtn.addLoreLine(Component.literal("길드에 가입하거나 새 길드를 창설하세요! (/guild)").withStyle(ChatFormatting.GRAY));
+                guildBtn.addLoreLine(Component.literal("공유 45칸 창고 & 길드 공용 은행 지원").withStyle(ChatFormatting.YELLOW));
+            }
+            guildBtn.addLoreLine(Component.literal("▶ 클릭하여 열기").withStyle(ChatFormatting.YELLOW))
+                    .setCallback(() -> {
+                        SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
+                        GuildGui.openFor(player, guilds, economy, config);
+                    });
+            this.setSlot(21, guildBtn);
+        }
     }
 
     private void updateTimerSlots() {
@@ -234,8 +295,40 @@ public class MainMenuGui extends SimpleGui {
                     new StockGui(player, stocks, economy, config).open();
                 }));
 
+        updateServerGoalSlot();
         updateChallengeStatusSlot();
         updateMendSlot();
+    }
+
+    private void updateServerGoalSlot() {
+        if (serverGoals == null) return;
+        GuiElementBuilder btn = new GuiElementBuilder(Items.BEACON)
+                .setName(Component.literal("서버 공동 목표").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
+        if (serverGoals.getPhase() == ServerGoalService.Phase.ACTIVE) {
+            var g = serverGoals.getCurrentGoal();
+            long cur = serverGoals.getCurrentAmount();
+            long target = serverGoals.getTargetAmount();
+            int pct = target > 0 ? (int) Math.min(100L, Math.round((cur * 100.0) / target)) : 0;
+            btn.glow();
+            btn.addLoreLine(Component.literal("진행 중: " + g.title() + " (" + pct + "%)").withStyle(ChatFormatting.YELLOW));
+            btn.addLoreLine(Component.literal(String.format("현황: %,d / %,d%s (/goal)", cur, target, g.unit())).withStyle(ChatFormatting.AQUA));
+        } else {
+            long secs = serverGoals.getCooldownSecondsRemaining();
+            btn.addLoreLine(Component.literal(String.format("다음 목표 대기: %d시간 %02d분", secs / 3600, (secs % 3600) / 60))
+                    .withStyle(ChatFormatting.GRAY));
+        }
+        ServerBuffType buff = serverGoals.getActiveBuff();
+        if (buff != null) {
+            long bSecs = serverGoals.getBuffSecondsRemaining();
+            btn.addLoreLine(Component.literal(String.format("✦ 버프 활성: %s (%d분 남음)", buff.title(), bSecs / 60))
+                    .withStyle(buff.color(), ChatFormatting.BOLD));
+        }
+        btn.addLoreLine(Component.literal("▶ 클릭하여 참여 & 현황 보기").withStyle(ChatFormatting.YELLOW))
+                .setCallback(() -> {
+                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
+                    new ServerGoalGui(player, serverGoals, economy, config).open();
+                });
+        this.setSlot(20, btn);
     }
 
     private void updateMendSlot() {
@@ -376,7 +469,7 @@ public class MainMenuGui extends SimpleGui {
                     updateChallengeMuteSlot();
                 });
         if (!muted) btn.glow();
-        this.setSlot(21, btn);
+        this.setSlot(24, btn);
     }
 
     private void updateChallengeStatusSlot() {
@@ -385,7 +478,7 @@ public class MainMenuGui extends SimpleGui {
         String chStatus = (chPhase == ChallengeService.Phase.IDLE || chType == null)
                 ? "현재 대기 중"
                 : chType.title() + " (" + (challenges.getSecondsRemaining() / 60) + "분 " + (challenges.getSecondsRemaining() % 60) + "초)";
-        this.setSlot(20, new GuiElementBuilder(Items.FIREWORK_ROCKET)
+        this.setSlot(23, new GuiElementBuilder(Items.FIREWORK_ROCKET)
                 .setName(Component.literal("스턴트 챌린지 현황").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("상태: " + chStatus).withStyle(ChatFormatting.YELLOW))
                 .addLoreLine(Component.literal("▶ 클릭하여 현재 TOP 3 & 내 기록 확인").withStyle(ChatFormatting.GRAY))
@@ -427,7 +520,7 @@ public class MainMenuGui extends SimpleGui {
                     .withStyle(ChatFormatting.DARK_AQUA, ChatFormatting.BOLD));
         }
 
-        for (int i = 0; i < 36; i++) {
+        for (int i = 0; i < 45; i++) {
             this.clearSlot(i);
         }
 
@@ -435,10 +528,9 @@ public class MainMenuGui extends SimpleGui {
                 .setName(Component.empty());
         for (int i = 0; i < 9; i++) {
             this.setSlot(i, filler);
-            this.setSlot(27 + i, filler);
+            this.setSlot(36 + i, filler);
         }
 
-        // Dynamic summary & timer slots (4, 10, 14, 15, 16, 20) + Sell-All (11) + Mute (21)
         updateDynamicSlots();
         updateSellAllSlot();
         updateChallengeMuteSlot();
@@ -448,6 +540,7 @@ public class MainMenuGui extends SimpleGui {
                 .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
                 .setCallback(() -> this.close()));
 
+        // Enchant Shop (slot 12)
         this.setSlot(12, new GuiElementBuilder(Items.ENCHANTED_BOOK)
                 .glow()
                 .setName(Component.literal("인챈트 강화소").withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD))
@@ -459,25 +552,22 @@ public class MainMenuGui extends SimpleGui {
                     new EnchantShopGui(player, economy, config).open();
                 }));
 
-        // Land Claims button (slot 19)
-        if (claims != null && claimMovement != null) {
-            int myChunks = claims.getOwnedChunkCount(player.getUUID());
-            boolean isPublic = claims.isPublicAccess(player.getUUID());
-            this.setSlot(19, new GuiElementBuilder(Items.MAP)
-                    .setName(Component.literal("영토 관리").withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
-                    .addLoreLine(Component.literal("청크 지도에서 클릭으로 영토 점령·해제 (/claim)").withStyle(ChatFormatting.GRAY))
-                    .addLoreLine(Component.literal("보유 영토: " + myChunks + "청크 | "
-                            + (isPublic ? "전체 손님 허용(Lv.2)" : "비공개(Lv.1)")).withStyle(ChatFormatting.AQUA))
-                    .addLoreLine(Component.literal("청크당 " + config.formatMoney(claims.getClaimPrice())
-                            + " (해제 시 " + Math.round(config.claimRefundRate * 100) + "% 환급)").withStyle(ChatFormatting.YELLOW))
-                    .addLoreLine(Component.literal("▶ 클릭하여 영토 지도 열기").withStyle(ChatFormatting.YELLOW))
+        // Cosmetics Shop (slot 22)
+        if (cosmetics != null) {
+            this.setSlot(22, new GuiElementBuilder(Items.DYE.magenta())
+                    .glow()
+                    .setName(Component.literal("✦ 치장 상점 (색상·트레일)").withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD))
+                    .addLoreLine(Component.literal("RGB 그라데이션 닉네임 색상, 파티클 트레일 (/cosmetic)").withStyle(ChatFormatting.GRAY))
+                    .addLoreLine(Component.literal("일반 50만G ~ 특수 500만G (5계급)").withStyle(ChatFormatting.GOLD))
+                    .addLoreLine(Component.literal("▶ 클릭하여 열기").withStyle(ChatFormatting.YELLOW))
                     .setCallback(() -> {
                         SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                        new ClaimMapGui(player, claims, claimMovement, economy, config).open();
+                        new CosmeticGui(player, cosmetics, economy, config).open();
                     }));
         }
 
-        this.setSlot(22, new GuiElementBuilder(Items.LEVER)
+        // Custom Enchant Toggle (slot 25)
+        this.setSlot(25, new GuiElementBuilder(Items.LEVER)
                 .setName(Component.literal("특수 인챈트 ON / OFF").withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("3x3 채광·자동 제련·자동 재파종 효과 토글 (/enhance toggle)").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("▶ 클릭하여 설정 GUI 열기").withStyle(ChatFormatting.WHITE))
@@ -486,7 +576,8 @@ public class MainMenuGui extends SimpleGui {
                     new CustomEnchantToggleGui(player).open();
                 }));
 
-        this.setSlot(23, new GuiElementBuilder(Items.GOLD_BLOCK)
+        // Row 3: Rankings (slots 29, 31, 33)
+        this.setSlot(29, new GuiElementBuilder(Items.GOLD_BLOCK)
                 .setName(Component.literal("부자 랭킹 TOP 10").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("서버 총자산(현금+주식) 순위 확인 (/baltop)").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("▶ 클릭하여 채팅에 표시").withStyle(ChatFormatting.WHITE))
@@ -509,7 +600,7 @@ public class MainMenuGui extends SimpleGui {
                     }
                 }));
 
-        this.setSlot(24, new GuiElementBuilder(Items.DIAMOND)
+        this.setSlot(31, new GuiElementBuilder(Items.DIAMOND)
                 .setName(Component.literal("챌린지 랭킹 TOP 10").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("스턴트 챌린지 포인트 순위 확인 (/challenge top)").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("▶ 클릭하여 채팅에 표시").withStyle(ChatFormatting.WHITE))
@@ -528,6 +619,33 @@ public class MainMenuGui extends SimpleGui {
                                         .withStyle(ChatFormatting.AQUA)));
                     }
                 }));
+
+        if (guilds != null) {
+            this.setSlot(33, new GuiElementBuilder(Items.EMERALD_BLOCK)
+                    .setName(Component.literal("길드 현황 TOP 10").withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
+                    .addLoreLine(Component.literal("인원·은행 기준 상위 길드 목록 확인").withStyle(ChatFormatting.GRAY))
+                    .addLoreLine(Component.literal("▶ 클릭하여 채팅에 표시").withStyle(ChatFormatting.WHITE))
+                    .setCallback(() -> {
+                        SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
+                        this.close();
+                        List<GuildService.GuildData> top = guilds.getAllGuildsSorted();
+                        player.sendSystemMessage(Component.literal("===== [ 서버 길드 현황 TOP 10 ] =====")
+                                .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
+                        int limit = Math.min(10, top.size());
+                        if (limit == 0) {
+                            player.sendSystemMessage(Component.literal("아직 창설된 길드가 없습니다.").withStyle(ChatFormatting.GRAY));
+                        }
+                        for (int i = 0; i < limit; i++) {
+                            GuildService.GuildData g = top.get(i);
+                            player.sendSystemMessage(Component.literal((i + 1) + "위. ")
+                                    .withStyle(ChatFormatting.YELLOW)
+                                    .append(Component.literal("[" + g.tag + "] " + g.name + " ")
+                                            .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+                                    .append(Component.literal("(" + guilds.getMemberCount(g.id) + "/" + config.guildMaxMembers + "명 | 은행 "
+                                            + config.formatMoney(g.bankBalance) + ")").withStyle(ChatFormatting.GRAY)));
+                        }
+                    }));
+        }
     }
 
     private long computeTotalStockValue() {

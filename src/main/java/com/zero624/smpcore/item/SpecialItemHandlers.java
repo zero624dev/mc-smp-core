@@ -232,6 +232,12 @@ public final class SpecialItemHandlers {
         if (saved.totalXp() > 0) {
             int curXp = XpHelper.getTotalXpPoints(player);
             XpHelper.setTotalXpPoints(player, curXp + saved.totalXp());
+            if (SmpCoreMod.getQuests() != null) {
+                SmpCoreMod.getQuests().syncXpBaseline(player);
+            }
+            if (SmpCoreMod.getServerGoals() != null) {
+                SmpCoreMod.getServerGoals().syncXpBaseline(player);
+            }
         }
         SoundHelper.play(player, SoundEvents.PLAYER_LEVELUP, 0.7f, 1.2f);
         player.sendSystemMessage(Component.literal("[인벤세이브권] ")

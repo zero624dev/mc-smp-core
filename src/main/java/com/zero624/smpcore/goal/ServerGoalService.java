@@ -1,0 +1,710 @@
+package com.zero624.smpcore.goal;
+
+import com.zero624.smpcore.SmpCoreMod;
+import com.zero624.smpcore.challenge.ChallengeService;
+import com.zero624.smpcore.config.SmpConfig;
+import com.zero624.smpcore.db.DatabaseManager;
+import com.zero624.smpcore.economy.EconomyService;
+import com.zero624.smpcore.shop.DynamicShopService;
+import com.zero624.smpcore.util.SoundHelper;
+import com.zero624.smpcore.util.XpHelper;
+import net.fabricmc.fabric.api.entity.event.v1.ServerEntityCombatEvents;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.HoverEvent;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerBossEvent;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.BossEvent;
+import net.minecraft.world.Container;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CocoaBlock;
+import net.minecraft.world.level.block.CropBlock;
+import net.minecraft.world.level.block.NetherWartBlock;
+import net.minecraft.world.level.block.state.BlockState;
+
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+public class ServerGoalService {
+    public enum Phase { ACTIVE, COOLDOWN }
+
+    public record ContributorEntry(UUID uuid, String name, long amount) {}
+
+    private static final long TOP1_REWARD = 15_000L;
+    private static final long TOP2_REWARD = 10_000L;
+    private static final long TOP3_REWARD = 6_000L;
+    private static final long PARTICIPATION_REWARD = 1_500L;
+
+    private final DatabaseManager db;
+    private final EconomyService economy;
+    private final DynamicShopService shop;
+    private final SmpConfig config;
+    private final Random random = new Random();
+
+    private long goalSeq = 1L;
+    private ServerGoalType currentGoal = ServerGoalType.GOLD_MONUMENT;
+    private long targetAmount = ServerGoalType.GOLD_MONUMENT.target();
+    private long currentAmount = 0L;
+    private Phase phase = Phase.ACTIVE;
+    private long nextChangeAt = 0L;
+    private ServerBuffType activeBuff = null;
+    private long buffExpiresAt = 0L;
+
+    private record DimPos(String dim, BlockPos pos) {}
+
+    private final Set<UUID> mutedPlayers = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, Integer> lastXpTotals = new HashMap<>();
+    private final Set<DimPos> recentlyPlacedBlocks = ConcurrentHashMap.newKeySet();
+    private final AtomicLong stateVersion = new AtomicLong(0);
+    private ServerBossEvent bossBar;
+    private long tickCounter = 0L;
+    private long lastDbFlushMs = 0L;
+    private boolean dirty = false;
+
+    public ServerGoalService(DatabaseManager db, EconomyService economy, DynamicShopService shop, SmpConfig config) {
+        this.db = db;
+        this.economy = economy;
+        this.shop = shop;
+        this.config = config;
+        this.bossBar = new ServerBossEvent(UUID.randomUUID(), Component.empty(), BossEvent.BossBarColor.BLUE, BossEvent.BossBarOverlay.PROGRESS);
+        this.bossBar.setVisible(false);
+    }
+
+    public long getStateVersion() { return stateVersion.get(); }
+    public Phase getPhase() { return phase; }
+    public ServerGoalType getCurrentGoal() { return currentGoal; }
+    public long getTargetAmount() { return targetAmount; }
+    public long getCurrentAmount() { return currentAmount; }
+    public long getGoalSeq() { return goalSeq; }
+
+    public ServerBuffType getActiveBuff() {
+        if (activeBuff == null) return null;
+        if (Instant.now().getEpochSecond() >= buffExpiresAt) {
+            activeBuff = null;
+            buffExpiresAt = 0L;
+            return null;
+        }
+        return activeBuff;
+    }
+
+    public long getBuffSecondsRemaining() {
+        if (getActiveBuff() == null) return 0L;
+        return Math.max(0L, buffExpiresAt - Instant.now().getEpochSecond());
+    }
+
+    public long getCooldownSecondsRemaining() {
+        if (phase != Phase.COOLDOWN) return 0L;
+        return Math.max(0L, nextChangeAt - Instant.now().getEpochSecond());
+    }
+
+    public boolean isBuffActive(ServerBuffType type) {
+        return getActiveBuff() == type;
+    }
+
+    public double getShopPriceMultiplier() {
+        return isBuffActive(ServerBuffType.SHOP_BONUS) ? 1.20 : 1.0;
+    }
+
+    public double getFarmLuckMultiplier() {
+        return isBuffActive(ServerBuffType.FARM_LUCK) ? 1.50 : 1.0;
+    }
+
+    public double getChallengeRewardMultiplier() {
+        return isBuffActive(ServerBuffType.CHALLENGE_BONUS) ? 1.50 : 1.0;
+    }
+
+    public double getQuestRewardMultiplier() {
+        return isBuffActive(ServerBuffType.QUEST_BONUS) ? 1.30 : 1.0;
+    }
+
+    public void loadOrInit() {
+        loadMutedPlayers();
+        db.executeInTransaction(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT goal_seq, goal_id, target_amount, current_amount, phase, next_change_at, active_buff_type, buff_expires_at " +
+                            "FROM server_goal_state WHERE id = 1");
+                 ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    this.goalSeq = rs.getLong("goal_seq");
+                    ServerGoalType loaded = ServerGoalType.byId(rs.getString("goal_id"));
+                    this.currentGoal = loaded != null ? loaded : ServerGoalType.GOLD_MONUMENT;
+                    this.targetAmount = Math.max(1L, rs.getLong("target_amount"));
+                    this.currentAmount = Math.max(0L, rs.getLong("current_amount"));
+                    this.phase = "COOLDOWN".equalsIgnoreCase(rs.getString("phase")) ? Phase.COOLDOWN : Phase.ACTIVE;
+                    this.nextChangeAt = rs.getLong("next_change_at");
+                    this.activeBuff = ServerBuffType.byName(rs.getString("active_buff_type"));
+                    this.buffExpiresAt = rs.getLong("buff_expires_at");
+                    if (this.activeBuff != null && Instant.now().getEpochSecond() >= this.buffExpiresAt) {
+                        this.activeBuff = null;
+                        this.buffExpiresAt = 0L;
+                    }
+                    return null;
+                }
+            }
+            // Initial fresh start: pick a random goal immediately
+            ServerGoalType first = pickNextGoal(null);
+            this.goalSeq = 1L;
+            this.currentGoal = first;
+            this.targetAmount = first.target();
+            this.currentAmount = 0L;
+            this.phase = Phase.ACTIVE;
+            this.nextChangeAt = 0L;
+            this.activeBuff = null;
+            this.buffExpiresAt = 0L;
+            persistStateInTx(conn);
+            return null;
+        });
+        updateBossBarText();
+        SmpCoreMod.LOGGER.info("Server Goal initialized: phase={}, goal={}, {}/{}",
+                phase, currentGoal.id(), currentAmount, targetAmount);
+    }
+
+    private void loadMutedPlayers() {
+        db.execute(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement("SELECT uuid FROM server_goal_muted");
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    mutedPlayers.add(UUID.fromString(rs.getString("uuid")));
+                }
+            }
+            return null;
+        });
+    }
+
+    public boolean isMuted(UUID uuid) {
+        return mutedPlayers.contains(uuid);
+    }
+
+    public boolean toggleMute(ServerPlayer player) {
+        UUID id = player.getUUID();
+        boolean nowMuted;
+        if (mutedPlayers.remove(id)) {
+            nowMuted = false;
+            if (phase == Phase.ACTIVE) bossBar.addPlayer(player);
+        } else {
+            mutedPlayers.add(id);
+            nowMuted = true;
+            bossBar.removePlayer(player);
+        }
+        db.execute(conn -> {
+            if (nowMuted) {
+                try (PreparedStatement ps = conn.prepareStatement("INSERT OR IGNORE INTO server_goal_muted (uuid) VALUES (?)")) {
+                    ps.setString(1, id.toString());
+                    ps.executeUpdate();
+                }
+            } else {
+                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM server_goal_muted WHERE uuid = ?")) {
+                    ps.setString(1, id.toString());
+                    ps.executeUpdate();
+                }
+            }
+            return null;
+        });
+        return nowMuted;
+    }
+
+    public void syncXpBaseline(ServerPlayer player) {
+        if (player != null) {
+            lastXpTotals.put(player.getUUID(), XpHelper.getTotalXpPoints(player));
+        }
+    }
+
+    public void onPlayerJoin(ServerPlayer player) {
+        lastXpTotals.put(player.getUUID(), XpHelper.getTotalXpPoints(player));
+        if (config.serverGoalEnabled && phase == Phase.ACTIVE && !isMuted(player.getUUID())) {
+            bossBar.addPlayer(player);
+        }
+    }
+
+    public void onPlayerDisconnect(ServerPlayer player) {
+        lastXpTotals.remove(player.getUUID());
+        bossBar.removePlayer(player);
+    }
+
+    public void registerEvents() {
+        UseBlockCallback.EVENT.register((player, level, hand, hitResult) -> {
+            if (level.isClientSide() || !(player instanceof ServerPlayer sp) || sp.isCreative()) {
+                return InteractionResult.PASS;
+            }
+            ItemStack held = sp.getItemInHand(hand);
+            if (held.getItem() instanceof BlockItem) {
+                if (recentlyPlacedBlocks.size() > 8000) {
+                    recentlyPlacedBlocks.clear();
+                }
+                BlockPos clickedPos = hitResult.getBlockPos();
+                BlockPos placePos = level.getBlockState(clickedPos).canBeReplaced()
+                        ? clickedPos
+                        : clickedPos.relative(hitResult.getDirection());
+                recentlyPlacedBlocks.add(new DimPos(level.dimension().identifier().toString(), placePos.immutable()));
+            }
+            return InteractionResult.PASS;
+        });
+
+        PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, blockEntity) -> {
+            if (!(player instanceof ServerPlayer sp) || sp.isCreative() || sp.isSpectator()) return;
+            DimPos dp = new DimPos(level.dimension().identifier().toString(), pos);
+            boolean playerPlaced = recentlyPlacedBlocks.remove(dp);
+            if (!config.serverGoalEnabled || phase != Phase.ACTIVE) return;
+            if (currentGoal == ServerGoalType.ACT_MINE && !playerPlaced && isMiningBlock(state)) {
+                recordActivityProgress(sp, 1L, sp.level().getServer());
+            } else if (currentGoal == ServerGoalType.ACT_CROPS && !playerPlaced && isMatureCrop(state)) {
+                recordActivityProgress(sp, 1L, sp.level().getServer());
+            }
+        });
+
+        ServerEntityCombatEvents.AFTER_KILLED_OTHER_ENTITY.register((world, entity, killed, src) -> {
+            if (!(entity instanceof ServerPlayer sp) || sp.isCreative() || sp.isSpectator()) return;
+            if (!config.serverGoalEnabled || phase != Phase.ACTIVE) return;
+            if (currentGoal == ServerGoalType.ACT_MOBS && killed instanceof Enemy) {
+                recordActivityProgress(sp, 1L, sp.level().getServer());
+            }
+        });
+    }
+
+    public void onPlayerAutoSmeltMine(ServerLevel level, BlockPos pos, ServerPlayer player, BlockState state) {
+        if (player == null || player.isCreative() || player.isSpectator()) return;
+        DimPos dp = new DimPos(level.dimension().identifier().toString(), pos);
+        boolean playerPlaced = recentlyPlacedBlocks.remove(dp);
+        if (!config.serverGoalEnabled || phase != Phase.ACTIVE || playerPlaced) return;
+        if (currentGoal == ServerGoalType.ACT_MINE && isMiningBlock(state)) {
+            recordActivityProgress(player, 1L, player.level().getServer());
+        }
+    }
+
+    public void onPlayerFishCatch(ServerPlayer player) {
+        if (!config.serverGoalEnabled || phase != Phase.ACTIVE) return;
+        if (currentGoal == ServerGoalType.ACT_FISH) {
+            recordActivityProgress(player, 1L, player.level().getServer());
+        }
+    }
+
+    public void onPlayerAutoReplantHarvest(ServerPlayer player) {
+        if (!config.serverGoalEnabled || phase != Phase.ACTIVE) return;
+        if (currentGoal == ServerGoalType.ACT_CROPS) {
+            recordActivityProgress(player, 1L, player.level().getServer());
+        }
+    }
+
+    public void onPlayerShopGoldEarned(ServerPlayer player, long gold) {
+        if (!config.serverGoalEnabled || phase != Phase.ACTIVE || gold <= 0L) return;
+        if (currentGoal == ServerGoalType.ACT_SHOP_GOLD) {
+            recordActivityProgress(player, gold, player.level().getServer());
+        }
+    }
+
+    public void tick(MinecraftServer server) {
+        if (!config.serverGoalEnabled) return;
+        tickCounter++;
+        long now = Instant.now().getEpochSecond();
+
+        // Expire buff announcement
+        if (activeBuff != null && now >= buffExpiresAt) {
+            ServerBuffType ended = activeBuff;
+            activeBuff = null;
+            buffExpiresAt = 0L;
+            dirty = true;
+            stateVersion.incrementAndGet();
+            server.getPlayerList().broadcastSystemMessage(
+                    Component.literal("[공동 목표] ")
+                            .withStyle(ChatFormatting.GOLD)
+                            .append(Component.literal("서버 버프 「" + ended.title() + "」 시간이 종료되었습니다.")
+                                    .withStyle(ChatFormatting.GRAY)),
+                    false
+            );
+        }
+
+        // Check cooldown completion -> start next goal automatically
+        if (phase == Phase.COOLDOWN && now >= nextChangeAt) {
+            startNewGoal(server, pickNextGoal(currentGoal));
+        }
+
+        // Auto-hide Server Goal BossBar while a Stunt Challenge (PREP or ACTIVE) is running
+        if (tickCounter % 10 == 0 && phase == Phase.ACTIVE) {
+            boolean shouldShow = !isChallengeRunning();
+            if (bossBar.isVisible() != shouldShow) {
+                bossBar.setVisible(shouldShow);
+            }
+        }
+
+        // Track XP activity every 20 ticks
+        if (phase == Phase.ACTIVE && currentGoal == ServerGoalType.ACT_XP && tickCounter % 20 == 0) {
+            for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+                if (sp.isCreative() || sp.isSpectator() || !sp.isAlive()) continue;
+                int curXp = XpHelper.getTotalXpPoints(sp);
+                Integer prev = lastXpTotals.put(sp.getUUID(), curXp);
+                if (prev != null && curXp > prev) {
+                    recordActivityProgress(sp, curXp - prev, server);
+                    if (phase != Phase.ACTIVE) break;
+                }
+            }
+        }
+
+        // Periodic DB flush if dirty
+        if (dirty && System.currentTimeMillis() - lastDbFlushMs >= 5000L) {
+            flushState();
+        }
+    }
+
+    public long donateGold(ServerPlayer player, long amount) {
+        if (!config.serverGoalEnabled || phase != Phase.ACTIVE || currentGoal.mode() != ServerGoalType.Mode.GOLD_DONATION) {
+            return 0L;
+        }
+        if (amount <= 0L) return 0L;
+        long remaining = Math.max(0L, targetAmount - currentAmount);
+        long actual = Math.min(amount, remaining);
+        if (actual <= 0L) return 0L;
+
+        boolean paid = economy.withdraw(player.getUUID(), player.getName().getString(), actual,
+                "SERVER_GOAL_DONATE:" + currentGoal.id());
+        if (!paid) return 0L;
+
+        addContribution(player, actual, player.level().getServer());
+        return actual;
+    }
+
+    public long submitContainerItems(ServerPlayer player, Container container) {
+        if (!config.serverGoalEnabled || phase != Phase.ACTIVE || currentGoal.mode() != ServerGoalType.Mode.ITEM_SUBMIT) {
+            return 0L;
+        }
+        long remaining = Math.max(0L, targetAmount - currentAmount);
+        if (remaining <= 0L) return 0L;
+
+        long submitted = 0L;
+        for (int i = 0; i < container.getContainerSize() && remaining > 0L; i++) {
+            ItemStack stack = container.getItem(i);
+            if (!currentGoal.acceptsItem(stack, shop)) continue;
+            int take = (int) Math.min(stack.getCount(), remaining);
+            stack.shrink(take);
+            submitted += take;
+            remaining -= take;
+        }
+        if (submitted > 0L) {
+            addContribution(player, submitted, player.level().getServer());
+        }
+        return submitted;
+    }
+
+    private void recordActivityProgress(ServerPlayer player, long delta, MinecraftServer server) {
+        if (delta <= 0L || phase != Phase.ACTIVE) return;
+        long remaining = Math.max(0L, targetAmount - currentAmount);
+        long actual = Math.min(delta, remaining);
+        if (actual <= 0L) return;
+        addContribution(player, actual, server);
+    }
+
+    private void addContribution(ServerPlayer player, long delta, MinecraftServer server) {
+        currentAmount = Math.min(targetAmount, currentAmount + delta);
+        dirty = true;
+        stateVersion.incrementAndGet();
+
+        long now = Instant.now().getEpochSecond();
+        db.execute(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    INSERT INTO server_goal_contributions (goal_seq, uuid, name, amount, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(goal_seq, uuid) DO UPDATE SET
+                        name = excluded.name,
+                        amount = server_goal_contributions.amount + excluded.amount,
+                        updated_at = excluded.updated_at
+                    """)) {
+                ps.setLong(1, goalSeq);
+                ps.setString(2, player.getUUID().toString());
+                ps.setString(3, player.getName().getString());
+                ps.setLong(4, delta);
+                ps.setLong(5, now);
+                ps.executeUpdate();
+            }
+            return null;
+        });
+
+        if (SmpCoreMod.getQuests() != null) {
+            SmpCoreMod.getQuests().onServerGoalContributed(player);
+        }
+
+        updateBossBarText();
+
+        if (currentAmount >= targetAmount) {
+            completeGoal(server);
+        }
+    }
+
+    public void forceComplete(MinecraftServer server) {
+        if (phase == Phase.ACTIVE) {
+            currentAmount = targetAmount;
+            completeGoal(server);
+        }
+    }
+
+    private void completeGoal(MinecraftServer server) {
+        List<ContributorEntry> topAll = getTopContributors(1000);
+        ServerBuffType[] buffs = ServerBuffType.values();
+        ServerBuffType chosenBuff = buffs[random.nextInt(buffs.length)];
+
+        long now = Instant.now().getEpochSecond();
+        int minMin = Math.max(10, config.serverGoalCooldownMinMinutes);
+        int maxMin = Math.max(minMin, config.serverGoalCooldownMaxMinutes);
+        int cooldownMinutes = minMin + (maxMin > minMin ? random.nextInt(maxMin - minMin + 1) : 0);
+        int buffMinutes = Math.max(5, config.serverGoalBuffDurationMinutes);
+
+        ServerGoalType finishedGoal = this.currentGoal;
+        this.phase = Phase.COOLDOWN;
+        this.nextChangeAt = now + (cooldownMinutes * 60L);
+        this.activeBuff = chosenBuff;
+        this.buffExpiresAt = now + (buffMinutes * 60L);
+        this.dirty = false;
+        stateVersion.incrementAndGet();
+
+        // Persist state & pay out contributor rewards atomically (never let one balance overflow cancel everyone else's payout)
+        db.executeInTransaction(conn -> {
+            persistStateInTx(conn);
+            for (int i = 0; i < topAll.size(); i++) {
+                ContributorEntry e = topAll.get(i);
+                long reward = PARTICIPATION_REWARD;
+                if (i == 0) reward += TOP1_REWARD;
+                else if (i == 1) reward += TOP2_REWARD;
+                else if (i == 2) reward += TOP3_REWARD;
+                try {
+                    economy.depositInTx(conn, e.uuid(), e.name(), reward,
+                            "SERVER_GOAL_REWARD:" + finishedGoal.id() + ":rank" + (i + 1));
+                } catch (ArithmeticException ex) {
+                    SmpCoreMod.LOGGER.error("Failed to deposit server goal reward (balance overflow) to {} ({})", e.name(), e.uuid(), ex);
+                }
+            }
+            return null;
+        });
+
+        bossBar.setVisible(false);
+        bossBar.removeAllPlayers();
+
+        if (server != null) {
+            server.getPlayerList().broadcastSystemMessage(
+                    Component.literal("============================================").withStyle(ChatFormatting.GOLD), false);
+            server.getPlayerList().broadcastSystemMessage(
+                    Component.literal("★ [서버 공동 목표 달성!] ")
+                            .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                            .append(Component.literal(finishedGoal.title() + " 100% 완료!")
+                                    .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD)), false);
+            server.getPlayerList().broadcastSystemMessage(
+                    Component.literal("✦ 서버 전체 보상 버프 (" + buffMinutes + "분): ")
+                            .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
+                            .append(Component.literal(chosenBuff.title() + " — " + chosenBuff.description())
+                                    .withStyle(chosenBuff.color(), ChatFormatting.BOLD)), false);
+
+            int shown = Math.min(3, topAll.size());
+            for (int i = 0; i < shown; i++) {
+                ContributorEntry e = topAll.get(i);
+                long bonus = (i == 0 ? TOP1_REWARD : (i == 1 ? TOP2_REWARD : TOP3_REWARD)) + PARTICIPATION_REWARD;
+                server.getPlayerList().broadcastSystemMessage(
+                        Component.literal("  " + (i + 1) + "위 공헌자: ")
+                                .withStyle(ChatFormatting.YELLOW)
+                                .append(Component.literal(e.name()).withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+                                .append(Component.literal(String.format(" (%,d%s / +%s)",
+                                        e.amount(), finishedGoal.unit(), config.formatMoney(bonus)))
+                                        .withStyle(ChatFormatting.GREEN)), false);
+            }
+            if (topAll.size() > 3) {
+                server.getPlayerList().broadcastSystemMessage(
+                        Component.literal("  그 외 모든 참여자 " + (topAll.size() - 3) + "명에게 참여 보너스 +"
+                                + config.formatMoney(PARTICIPATION_REWARD) + " 지급!").withStyle(ChatFormatting.GRAY), false);
+            }
+            server.getPlayerList().broadcastSystemMessage(
+                    Component.literal("  다음 공동 목표는 약 " + (cooldownMinutes / 60) + "시간 " + (cooldownMinutes % 60) + "분 후 시작됩니다.")
+                            .withStyle(ChatFormatting.DARK_GRAY), false);
+            server.getPlayerList().broadcastSystemMessage(
+                    Component.literal("============================================").withStyle(ChatFormatting.GOLD), false);
+
+            for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+                SoundHelper.play(sp, SoundEvents.UI_TOAST_CHALLENGE_COMPLETE.value(), 0.8f, 1.0f);
+            }
+        }
+    }
+
+    public void startNewGoal(MinecraftServer server, ServerGoalType next) {
+        if (next == null) next = pickNextGoal(currentGoal);
+        this.goalSeq++;
+        this.currentGoal = next;
+        this.targetAmount = next.target();
+        this.currentAmount = 0L;
+        this.phase = Phase.ACTIVE;
+        this.nextChangeAt = 0L;
+        this.dirty = false;
+        stateVersion.incrementAndGet();
+        flushState();
+
+        updateBossBarText();
+        if (server != null) {
+            for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+                lastXpTotals.put(sp.getUUID(), XpHelper.getTotalXpPoints(sp));
+                if (!isMuted(sp.getUUID())) {
+                    bossBar.addPlayer(sp);
+                }
+                SoundHelper.play(sp, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.7f, 1.1f);
+            }
+            Component openBtn = Component.literal("[/goal 목표 확인]")
+                    .withStyle(style -> style
+                            .withColor(ChatFormatting.GREEN)
+                            .withBold(true)
+                            .withClickEvent(new ClickEvent.RunCommand("/goal"))
+                            .withHoverEvent(new HoverEvent.ShowText(Component.literal("클릭하여 서버 공동 목표 창을 엽니다"))));
+            server.getPlayerList().broadcastSystemMessage(
+                    Component.literal("★ [새 서버 공동 목표 시작!] ")
+                            .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                            .append(Component.literal(next.title() + " ")
+                                    .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
+                            .append(Component.literal(String.format("(목표: %,d%s) ", next.target(), next.unit()))
+                                    .withStyle(ChatFormatting.AQUA))
+                            .append(openBtn), false);
+            server.getPlayerList().broadcastSystemMessage(
+                    Component.literal("  " + next.description()).withStyle(ChatFormatting.GRAY), false);
+        }
+    }
+
+    private ServerGoalType pickNextGoal(ServerGoalType avoid) {
+        ServerGoalType[] all = ServerGoalType.values();
+        List<ServerGoalType> pool = new ArrayList<>();
+        for (ServerGoalType t : all) {
+            if (t != avoid) pool.add(t);
+        }
+        return pool.get(random.nextInt(pool.size()));
+    }
+
+    public List<ContributorEntry> getTopContributors(int limit) {
+        return db.execute(conn -> {
+            List<ContributorEntry> list = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    SELECT uuid, name, amount FROM server_goal_contributions
+                    WHERE goal_seq = ? AND amount > 0
+                    ORDER BY amount DESC, updated_at ASC
+                    LIMIT ?
+                    """)) {
+                ps.setLong(1, goalSeq);
+                ps.setInt(2, limit);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        list.add(new ContributorEntry(
+                                UUID.fromString(rs.getString("uuid")),
+                                rs.getString("name"),
+                                rs.getLong("amount")
+                        ));
+                    }
+                }
+            }
+            return list;
+        });
+    }
+
+    public long getPlayerContribution(UUID uuid) {
+        return db.execute(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT amount FROM server_goal_contributions WHERE goal_seq = ? AND uuid = ?")) {
+                ps.setLong(1, goalSeq);
+                ps.setString(2, uuid.toString());
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? rs.getLong("amount") : 0L;
+                }
+            }
+        });
+    }
+
+    public void flushState() {
+        db.executeInTransaction(conn -> {
+            persistStateInTx(conn);
+            return null;
+        });
+        dirty = false;
+        lastDbFlushMs = System.currentTimeMillis();
+    }
+
+    private void persistStateInTx(java.sql.Connection conn) throws java.sql.SQLException {
+        long now = Instant.now().getEpochSecond();
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO server_goal_state
+                (id, goal_seq, goal_id, target_amount, current_amount, phase, next_change_at, active_buff_type, buff_expires_at, updated_at)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    goal_seq = excluded.goal_seq,
+                    goal_id = excluded.goal_id,
+                    target_amount = excluded.target_amount,
+                    current_amount = excluded.current_amount,
+                    phase = excluded.phase,
+                    next_change_at = excluded.next_change_at,
+                    active_buff_type = excluded.active_buff_type,
+                    buff_expires_at = excluded.buff_expires_at,
+                    updated_at = excluded.updated_at
+                """)) {
+            ps.setLong(1, goalSeq);
+            ps.setString(2, currentGoal.id());
+            ps.setLong(3, targetAmount);
+            ps.setLong(4, currentAmount);
+            ps.setString(5, phase.name());
+            ps.setLong(6, nextChangeAt);
+            ps.setString(7, activeBuff != null ? activeBuff.name() : null);
+            ps.setLong(8, buffExpiresAt);
+            ps.setLong(9, now);
+            ps.executeUpdate();
+        }
+    }
+
+    private boolean isChallengeRunning() {
+        ChallengeService challenges = SmpCoreMod.getChallenges();
+        return challenges != null && challenges.getPhase() != ChallengeService.Phase.IDLE;
+    }
+
+    private void updateBossBarText() {
+        if (phase != Phase.ACTIVE) {
+            bossBar.setVisible(false);
+            return;
+        }
+        float pct = targetAmount > 0 ? Math.max(0f, Math.min(1f, (float) currentAmount / (float) targetAmount)) : 0f;
+        int pctInt = Math.round(pct * 100f);
+        bossBar.setName(Component.literal(String.format("★ [공동 목표] %s — %,d / %,d%s (%d%%) [/goal]",
+                currentGoal.title(), currentAmount, targetAmount, currentGoal.unit(), pctInt))
+                .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
+        bossBar.setProgress(pct);
+        bossBar.setVisible(!isChallengeRunning());
+    }
+
+    private static boolean isMiningBlock(BlockState state) {
+        return state.is(BlockTags.BASE_STONE_OVERWORLD)
+                || state.is(BlockTags.BASE_STONE_NETHER)
+                || state.is(Blocks.COAL_ORE) || state.is(Blocks.DEEPSLATE_COAL_ORE)
+                || state.is(BlockTags.IRON_ORES)
+                || state.is(BlockTags.COPPER_ORES)
+                || state.is(BlockTags.GOLD_ORES)
+                || state.is(Blocks.REDSTONE_ORE) || state.is(Blocks.DEEPSLATE_REDSTONE_ORE)
+                || state.is(Blocks.LAPIS_ORE) || state.is(Blocks.DEEPSLATE_LAPIS_ORE)
+                || state.is(Blocks.DIAMOND_ORE) || state.is(Blocks.DEEPSLATE_DIAMOND_ORE)
+                || state.is(Blocks.EMERALD_ORE) || state.is(Blocks.DEEPSLATE_EMERALD_ORE)
+                || state.is(Blocks.NETHER_QUARTZ_ORE)
+                || state.is(Blocks.ANCIENT_DEBRIS);
+    }
+
+    private static boolean isMatureCrop(BlockState state) {
+        if (state.getBlock() instanceof CropBlock crop) return crop.isMaxAge(state);
+        if (state.getBlock() instanceof NetherWartBlock) return state.getValue(NetherWartBlock.AGE) >= 3;
+        if (state.getBlock() instanceof CocoaBlock) return state.getValue(CocoaBlock.AGE) >= 2;
+        return state.is(Blocks.PUMPKIN) || state.is(Blocks.MELON);
+    }
+}

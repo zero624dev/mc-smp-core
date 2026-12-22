@@ -515,6 +515,9 @@ public class EnchantShopGui extends SimpleGui {
                     .withStyle(ChatFormatting.RED));
             return;
         }
+        if (com.zero624.smpcore.SmpCoreMod.getQuests() != null) {
+            com.zero624.smpcore.SmpCoreMod.getQuests().onEnchantAttempted(player);
+        }
 
         if (RANDOM.nextDouble() <= type.successRate()) {
             CustomEnchantHelper.applyEnchant(held, type);
@@ -709,6 +712,9 @@ public class EnchantShopGui extends SimpleGui {
             player.sendSystemMessage(Component.literal("[강화소] 잔액이 부족합니다. 필요: " + config.formatMoney(cost))
                     .withStyle(ChatFormatting.RED));
             return;
+        }
+        if (com.zero624.smpcore.SmpCoreMod.getQuests() != null) {
+            com.zero624.smpcore.SmpCoreMod.getQuests().onEnchantAttempted(player);
         }
 
         if (def.requiredBookKey() != null) {

@@ -271,6 +271,18 @@ public class AuctionService {
         // Notify online seller, or queue an offline notification for next login
         MinecraftServer server = buyer.level().getServer();
         ServerPlayer sellerOnline = server != null ? server.getPlayerList().getPlayer(listing.sellerUuid()) : null;
+        // Distribute guild share bonus to online guildmates of the seller (strictly skipped if buyer & seller share a guild)
+        if (sellerNet > 0L && SmpCoreMod.getGuilds() != null) {
+            SmpCoreMod.getGuilds().distributeActivityBonus(
+                    server,
+                    listing.sellerUuid(),
+                    listing.sellerName(),
+                    buyer.getUUID(),
+                    sellerNet,
+                    com.zero624.smpcore.guild.GuildService.BonusSource.AUCTION
+            );
+        }
+
         if (sellerOnline != null) {
             sellerOnline.sendSystemMessage(Component.literal("[거래소] ")
                     .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)

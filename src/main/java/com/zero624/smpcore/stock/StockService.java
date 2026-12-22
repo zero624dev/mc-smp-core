@@ -411,7 +411,12 @@ public class StockService {
                 up.setLong(4, newAvg);
                 up.executeUpdate();
             }
-            db.runAfterCommit(() -> holdingsCache.remove(player.getUUID()));
+            db.runAfterCommit(() -> {
+                holdingsCache.remove(player.getUUID());
+                if (SmpCoreMod.getQuests() != null) {
+                    SmpCoreMod.getQuests().onStockTraded(player);
+                }
+            });
             return new BuyStockResult(BuyStatus.SUCCESS, quantity, price, totalCost);
         });
     }
@@ -470,7 +475,12 @@ public class StockService {
                         "STOCK_SELL:" + sym + "x" + toSell + ":fee=" + fee
                 );
             }
-            db.runAfterCommit(() -> holdingsCache.remove(player.getUUID()));
+            db.runAfterCommit(() -> {
+                holdingsCache.remove(player.getUUID());
+                if (SmpCoreMod.getQuests() != null) {
+                    SmpCoreMod.getQuests().onStockTraded(player);
+                }
+            });
             return new SellStockResult(toSell, gross, fee, net);
         });
     }

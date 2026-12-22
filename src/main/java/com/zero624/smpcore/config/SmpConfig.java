@@ -63,11 +63,31 @@ public class SmpConfig {
     public double stockSellFeeRate = 0.01;
     public long stockMaxSharesPerSymbol = 100_000L;
 
-    // Land Claim settings
-    public boolean claimEnabled = true;
-    public long claimChunkPrice = 1000L;
-    public double claimRefundRate = 0.50; // 50% refund on unclaim
-    public int claimMaxChunksPerPlayer = 0; // 0 = unlimited
+    // Server-Wide Goal settings
+    public boolean serverGoalEnabled = true;
+    public int serverGoalCooldownMinMinutes = 120; // 2 hours
+    public int serverGoalCooldownMaxMinutes = 240; // 4 hours
+    public int serverGoalBuffDurationMinutes = 90; // 1.5 hours reward buff
+
+    // Rotating Personal Quest settings
+    public int questShortMinMinutes = 60;  // 1 hour
+    public int questShortMaxMinutes = 120; // 2 hours
+    public long questShortRerollCost = 500L;
+    public long questDailyRerollCost = 1500L;
+    public long questDailyAllClearBonus = 5000L;
+
+    // Guild settings
+    public long guildCreationCost = 10_000L;
+    public int guildMaxMembers = 12;
+    public boolean guildShareEnabled = true;
+    public double guildShareQuestPerMember = 0.05;     // +5% per online guildmate
+    public double guildShareQuestMaxTotal = 0.25;      // capped at 25% total across guild
+    public double guildShareChallengePerMember = 0.05; // +5% per online guildmate
+    public double guildShareChallengeMaxTotal = 0.25;  // capped at 25% total across guild
+    public double guildShareShopPerMember = 0.03;      // +3% per online guildmate
+    public double guildShareShopMaxTotal = 0.15;       // capped at 15% total across guild
+    public double guildShareAhPerMember = 0.01;        // +1% per online guildmate (non-guild buyers only)
+    public double guildShareAhMaxTotal = 0.03;         // capped at 3% total (< 5% AH fee: zero wash-trade profit)
 
     public String formatMoney(long amount) {
         return String.format("%,d%s", amount, currencySymbol);

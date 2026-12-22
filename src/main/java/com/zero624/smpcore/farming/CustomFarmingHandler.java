@@ -173,8 +173,11 @@ public final class CustomFarmingHandler {
 
         boolean hasReplantEnchant = CustomEnchantHelper.hasEnchant(player.getMainHandItem(), CustomEnchantType.AUTO_REPLANT)
                 && CustomEnchantToggleService.isEnabled(player.getUUID(), CustomEnchantType.AUTO_REPLANT);
-        double goldenChance = hasReplantEnchant ? 0.04 : 0.025;
-        double specialChance = hasReplantEnchant ? 0.17 : 0.12;
+        double farmLuckMult = (com.zero624.smpcore.SmpCoreMod.getServerGoals() != null)
+                ? com.zero624.smpcore.SmpCoreMod.getServerGoals().getFarmLuckMultiplier()
+                : 1.0;
+        double goldenChance = (hasReplantEnchant ? 0.04 : 0.025) * farmLuckMult;
+        double specialChance = (hasReplantEnchant ? 0.17 : 0.12) * farmLuckMult;
 
         double roll = RANDOM.nextDouble();
         CropGrade grade;
@@ -184,6 +187,10 @@ public final class CustomFarmingHandler {
             grade = CropGrade.SPECIAL;
         } else {
             return;
+        }
+
+        if (com.zero624.smpcore.SmpCoreMod.getQuests() != null) {
+            com.zero624.smpcore.SmpCoreMod.getQuests().onGradedCropHarvested(player);
         }
 
         ItemStack bonus = grade.createCropStack(info.item(), info.koreanName());

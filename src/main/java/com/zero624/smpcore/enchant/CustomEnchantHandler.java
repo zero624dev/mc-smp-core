@@ -60,12 +60,6 @@ public final class CustomEnchantHandler {
                     && SmpCoreMod.getConfig() != null
                     && SmpCoreMod.getConfig().blockVanillaEnchantingTable
                     && level.getBlockState(hitResult.getBlockPos()).is(Blocks.ENCHANTING_TABLE)) {
-                if (level instanceof ServerLevel sl && player instanceof ServerPlayer sp) {
-                    var claims = SmpCoreMod.getClaims();
-                    if (claims != null && !claims.canInteractBlock(sl, hitResult.getBlockPos(), sp)) {
-                        return InteractionResult.PASS; // Let ClaimProtectionHandler deny with warning
-                    }
-                }
                 if (hand == InteractionHand.MAIN_HAND && player instanceof ServerPlayer sp
                         && sp.isAlive() && !sp.isSpectator()) {
                     var economy = SmpCoreMod.getEconomy();
@@ -86,10 +80,6 @@ public final class CustomEnchantHandler {
         PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, blockEntity) -> {
             if (!(level instanceof ServerLevel serverLevel) || !(player instanceof ServerPlayer serverPlayer)) {
                 return true;
-            }
-            var claims = SmpCoreMod.getClaims();
-            if (claims != null && !claims.canInteractBlock(serverLevel, pos, serverPlayer)) {
-                return true; // Skip custom enchants and let ClaimProtectionHandler cancel & warn
             }
             if (serverPlayer.isCreative()) {
                 return true;
@@ -143,6 +133,13 @@ public final class CustomEnchantHandler {
                     }
                     tool.hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
 
+                    if (SmpCoreMod.getQuests() != null) {
+                        SmpCoreMod.getQuests().onAutoSmeltOreBroken(serverLevel, pos, serverPlayer, state);
+                    }
+                    if (SmpCoreMod.getServerGoals() != null) {
+                        SmpCoreMod.getServerGoals().onPlayerAutoSmeltMine(serverLevel, pos, serverPlayer, state);
+                    }
+
                     // Because BEFORE returns false (skipping AFTER), trigger 3x3 AREA_MINING here if applicable
                     tryAreaMine(serverLevel, serverPlayer, pos, tool);
                     return false;
@@ -158,6 +155,7 @@ public final class CustomEnchantHandler {
                     }
                     Block.dropResources(state, serverLevel, pos, blockEntity, serverPlayer, tool);
                     CustomFarmingHandler.tryRollBonusCrop(serverLevel, serverPlayer, pos, state);
+                    notifyAutoReplantHooks(serverPlayer, state);
                     serverLevel.setBlock(pos, crop.getStateForAge(0), Block.UPDATE_ALL);
                     tool.hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
                     return false;
@@ -168,6 +166,7 @@ public final class CustomEnchantHandler {
                     }
                     Block.dropResources(state, serverLevel, pos, blockEntity, serverPlayer, tool);
                     CustomFarmingHandler.tryRollBonusCrop(serverLevel, serverPlayer, pos, state);
+                    notifyAutoReplantHooks(serverPlayer, state);
                     serverLevel.setBlock(pos, state.setValue(NetherWartBlock.AGE, 0), Block.UPDATE_ALL);
                     tool.hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
                     return false;
@@ -178,6 +177,7 @@ public final class CustomEnchantHandler {
                     }
                     Block.dropResources(state, serverLevel, pos, blockEntity, serverPlayer, tool);
                     CustomFarmingHandler.tryRollBonusCrop(serverLevel, serverPlayer, pos, state);
+                    notifyAutoReplantHooks(serverPlayer, state);
                     serverLevel.setBlock(pos, state.setValue(CocoaBlock.AGE, 0), Block.UPDATE_ALL);
                     tool.hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
                     return false;
@@ -197,6 +197,15 @@ public final class CustomEnchantHandler {
             }
             tryAreaMine(serverLevel, serverPlayer, pos, serverPlayer.getMainHandItem());
         });
+    }
+
+    private static void notifyAutoReplantHooks(ServerPlayer player, BlockState state) {
+        if (SmpCoreMod.getQuests() != null) {
+            SmpCoreMod.getQuests().onMatureCropBroken(player, state);
+        }
+        if (SmpCoreMod.getServerGoals() != null) {
+            SmpCoreMod.getServerGoals().onPlayerAutoReplantHarvest(player);
+        }
     }
 
     /**
@@ -231,7 +240,6 @@ public final class CustomEnchantHandler {
             return;
         }
 
-        var claims = SmpCoreMod.getClaims();
         Direction facing = getBreakPlaneNormal(serverPlayer);
         RECURSING_AREA.set(true);
         try {
@@ -240,7 +248,6 @@ public final class CustomEnchantHandler {
                     if (a == 0 && b == 0) continue;
                     if (tool.isEmpty()) break;
                     BlockPos target = offsetOnPlane(pos, facing, a, b);
-                    if (claims != null && !claims.canInteractBlock(serverLevel, target, serverPlayer)) continue;
                     BlockState targetState = serverLevel.getBlockState(target);
                     if (targetState.isAir() || targetState.hasBlockEntity()) continue;
                     float hardness = targetState.getDestroySpeed(serverLevel, target);

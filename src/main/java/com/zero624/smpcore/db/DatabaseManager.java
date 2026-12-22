@@ -243,57 +243,184 @@ public class DatabaseManager implements AutoCloseable {
                 );
                 """);
 
-            // Chunk-based Land Claims (all dimensions)
+            // One-time offline system notices (e.g. land claim removal 100% refunds)
             stmt.execute("""
-                CREATE TABLE IF NOT EXISTS land_claims (
-                    dimension TEXT NOT NULL,
-                    chunk_x INTEGER NOT NULL,
-                    chunk_z INTEGER NOT NULL,
-                    owner_uuid TEXT NOT NULL,
-                    owner_name TEXT NOT NULL,
-                    paid_price INTEGER NOT NULL DEFAULT 0,
-                    claimed_at INTEGER NOT NULL,
-                    PRIMARY KEY (dimension, chunk_x, chunk_z)
+                CREATE TABLE IF NOT EXISTS system_notices (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uuid TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
                 );
                 """);
 
             stmt.execute("""
-                CREATE INDEX IF NOT EXISTS idx_land_claims_owner
-                ON land_claims (owner_uuid);
+                CREATE INDEX IF NOT EXISTS idx_system_notices_uuid
+                ON system_notices (uuid, created_at ASC);
                 """);
 
-            // Global per-owner allowed player list for Land Claims (level: 2 = Guest, 3 = Member)
+            // Cosmetics: purchased items & equipped loadout
             stmt.execute("""
-                CREATE TABLE IF NOT EXISTS land_claim_allowed (
-                    owner_uuid TEXT NOT NULL,
-                    allowed_uuid TEXT NOT NULL,
-                    allowed_name TEXT NOT NULL,
-                    level INTEGER NOT NULL DEFAULT 3,
-                    added_at INTEGER NOT NULL,
-                    PRIMARY KEY (owner_uuid, allowed_uuid)
+                CREATE TABLE IF NOT EXISTS player_cosmetics (
+                    uuid TEXT NOT NULL,
+                    cosmetic_id TEXT NOT NULL,
+                    purchased_at INTEGER NOT NULL,
+                    PRIMARY KEY (uuid, cosmetic_id)
                 );
                 """);
 
-            // Safe migration if land_claim_allowed was created before the Guest tier (level column)
-            boolean hasLevelCol = false;
-            try (var rs = stmt.executeQuery("PRAGMA table_info(land_claim_allowed);")) {
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS player_cosmetic_equipped (
+                    uuid TEXT PRIMARY KEY,
+                    title_id TEXT,
+                    name_color_id TEXT,
+                    trail_id TEXT,
+                    trail_enabled INTEGER NOT NULL DEFAULT 1,
+                    updated_at INTEGER NOT NULL
+                );
+                """);
+
+            // Server-Wide Goals
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS server_goal_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    goal_seq INTEGER NOT NULL DEFAULT 1,
+                    goal_id TEXT NOT NULL,
+                    target_amount INTEGER NOT NULL,
+                    current_amount INTEGER NOT NULL DEFAULT 0,
+                    phase TEXT NOT NULL DEFAULT 'ACTIVE',
+                    next_change_at INTEGER NOT NULL DEFAULT 0,
+                    active_buff_type TEXT,
+                    buff_expires_at INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL
+                );
+                """);
+
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS server_goal_contributions (
+                    goal_seq INTEGER NOT NULL,
+                    uuid TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    amount INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (goal_seq, uuid)
+                );
+                """);
+
+            stmt.execute("""
+                CREATE INDEX IF NOT EXISTS idx_server_goal_contrib_seq
+                ON server_goal_contributions (goal_seq, amount DESC);
+                """);
+
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS server_goal_muted (
+                    uuid TEXT PRIMARY KEY
+                );
+                """);
+
+            // Personal Rotating Quests (3 short-cycle + 3 daily per player)
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS player_quests (
+                    uuid TEXT NOT NULL,
+                    slot_type TEXT NOT NULL,
+                    slot_index INTEGER NOT NULL,
+                    quest_id TEXT NOT NULL,
+                    progress INTEGER NOT NULL DEFAULT 0,
+                    target INTEGER NOT NULL,
+                    reward_gold INTEGER NOT NULL,
+                    reward_xp INTEGER NOT NULL,
+                    claimed INTEGER NOT NULL DEFAULT 0,
+                    expires_at INTEGER NOT NULL,
+                    rerolled INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (uuid, slot_type, slot_index)
+                );
+                """);
+
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS player_quest_daily_bonus (
+                    uuid TEXT PRIMARY KEY,
+                    day_key TEXT NOT NULL,
+                    claimed_at INTEGER NOT NULL
+                );
+                """);
+
+            // Guilds: metadata, members, join requests, bank logs, shared 45-slot chest
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS guilds (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    tag TEXT NOT NULL UNIQUE,
+                    tag_color TEXT NOT NULL DEFAULT 'DARK_AQUA',
+                    leader_uuid TEXT NOT NULL,
+                    leader_name TEXT NOT NULL,
+                    bank_balance INTEGER NOT NULL DEFAULT 0,
+                    public_join INTEGER NOT NULL DEFAULT 0,
+                    member_withdraw INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                );
+                """);
+
+            // Safe migration if guilds table was created before tag_color column
+            boolean hasTagColor = false;
+            try (var rs = stmt.executeQuery("PRAGMA table_info(guilds);")) {
                 while (rs.next()) {
-                    if ("level".equalsIgnoreCase(rs.getString("name"))) {
-                        hasLevelCol = true;
+                    if ("tag_color".equalsIgnoreCase(rs.getString("name"))) {
+                        hasTagColor = true;
                         break;
                     }
                 }
             }
-            if (!hasLevelCol) {
-                stmt.execute("ALTER TABLE land_claim_allowed ADD COLUMN level INTEGER NOT NULL DEFAULT 3;");
+            if (!hasTagColor) {
+                stmt.execute("ALTER TABLE guilds ADD COLUMN tag_color TEXT NOT NULL DEFAULT 'DARK_AQUA';");
             }
 
-            // Per-owner Land Claim settings (e.g., public access toggle)
             stmt.execute("""
-                CREATE TABLE IF NOT EXISTS land_claim_settings (
-                    owner_uuid TEXT PRIMARY KEY,
-                    public_access INTEGER NOT NULL DEFAULT 0,
-                    updated_at INTEGER NOT NULL
+                CREATE TABLE IF NOT EXISTS guild_members (
+                    uuid TEXT PRIMARY KEY,
+                    guild_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'MEMBER',
+                    joined_at INTEGER NOT NULL
+                );
+                """);
+
+            stmt.execute("""
+                CREATE INDEX IF NOT EXISTS idx_guild_members_guild
+                ON guild_members (guild_id);
+                """);
+
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS guild_join_requests (
+                    guild_id INTEGER NOT NULL,
+                    player_uuid TEXT NOT NULL,
+                    player_name TEXT NOT NULL,
+                    requested_at INTEGER NOT NULL,
+                    PRIMARY KEY (guild_id, player_uuid)
+                );
+                """);
+
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS guild_bank_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    guild_id INTEGER NOT NULL,
+                    actor_uuid TEXT NOT NULL,
+                    actor_name TEXT NOT NULL,
+                    delta INTEGER NOT NULL,
+                    balance_after INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                """);
+
+            stmt.execute("""
+                CREATE INDEX IF NOT EXISTS idx_guild_bank_logs_guild
+                ON guild_bank_logs (guild_id, created_at DESC, id DESC);
+                """);
+
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS guild_chests (
+                    guild_id INTEGER NOT NULL,
+                    slot INTEGER NOT NULL,
+                    item_nbt TEXT NOT NULL,
+                    PRIMARY KEY (guild_id, slot)
                 );
                 """);
         }

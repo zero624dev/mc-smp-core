@@ -50,6 +50,12 @@ public abstract class FishingHookMixin {
             if (SmpCoreMod.getChallenges() != null) {
                 SmpCoreMod.getChallenges().onPlayerFishCatch(sp);
             }
+            if (SmpCoreMod.getServerGoals() != null) {
+                SmpCoreMod.getServerGoals().onPlayerFishCatch(sp);
+            }
+            if (SmpCoreMod.getQuests() != null) {
+                SmpCoreMod.getQuests().onFishCaught(sp);
+            }
         }
     }
 }

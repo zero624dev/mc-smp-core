@@ -26,6 +26,10 @@ public final class TicketCommands {
                         .then(Commands.argument("amount", LongArgument.longArg(1))
                                 .executes(ctx -> {
                                     ServerPlayer sp = ctx.getSource().getPlayerOrException();
+                                    if (!sp.isAlive() || sp.isSpectator()) {
+                                        ctx.getSource().sendFailure(Component.literal("[수표] 사망 또는 관전자 상태에서는 수표를 발행할 수 없습니다."));
+                                        return 0;
+                                    }
                                     long amount = LongArgument.getLong(ctx, "amount");
                                     boolean ok = economy.withdraw(sp.getUUID(), sp.getName().getString(), amount, "CASH_CHECK_WITHDRAW");
                                     if (!ok) {

@@ -3,11 +3,13 @@ package com.zero624.smpcore.menu;
 import com.mojang.brigadier.CommandDispatcher;
 import com.zero624.smpcore.auction.AuctionService;
 import com.zero624.smpcore.challenge.ChallengeService;
-import com.zero624.smpcore.claim.ClaimMovementHandler;
-import com.zero624.smpcore.claim.ClaimService;
 import com.zero624.smpcore.codex.CodexService;
 import com.zero624.smpcore.config.SmpConfig;
+import com.zero624.smpcore.cosmetic.CosmeticService;
 import com.zero624.smpcore.economy.EconomyService;
+import com.zero624.smpcore.goal.ServerGoalService;
+import com.zero624.smpcore.guild.GuildService;
+import com.zero624.smpcore.quest.QuestService;
 import com.zero624.smpcore.shop.DynamicShopService;
 import com.zero624.smpcore.stock.StockService;
 import net.minecraft.commands.CommandSourceStack;
@@ -26,14 +28,17 @@ public final class MenuCommands {
             CodexService codex,
             StockService stocks,
             AuctionService auction,
-            ClaimService claims,
-            ClaimMovementHandler claimMovement
+            CosmeticService cosmetics,
+            ServerGoalService serverGoals,
+            QuestService quests,
+            GuildService guilds
     ) {
         var menuNode = dispatcher.register(
                 Commands.literal("menu")
                         .executes(ctx -> {
                             ServerPlayer sp = ctx.getSource().getPlayerOrException();
-                            new MainMenuGui(sp, config, economy, shop, challenges, codex, stocks, auction, claims, claimMovement).open();
+                            new MainMenuGui(sp, config, economy, shop, challenges, codex, stocks, auction,
+                                    cosmetics, serverGoals, quests, guilds).open();
                             return 1;
                         })
         );
@@ -41,7 +46,8 @@ public final class MenuCommands {
                 Commands.literal("smp")
                         .executes(ctx -> {
                             ServerPlayer sp = ctx.getSource().getPlayerOrException();
-                            new MainMenuGui(sp, config, economy, shop, challenges, codex, stocks, auction, claims, claimMovement).open();
+                            new MainMenuGui(sp, config, economy, shop, challenges, codex, stocks, auction,
+                                    cosmetics, serverGoals, quests, guilds).open();
                             return 1;
                         })
                         .redirect(menuNode)

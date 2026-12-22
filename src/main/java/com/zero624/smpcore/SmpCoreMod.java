@@ -4,13 +4,11 @@ import com.zero624.smpcore.auction.AuctionCommands;
 import com.zero624.smpcore.auction.AuctionService;
 import com.zero624.smpcore.challenge.ChallengeCommands;
 import com.zero624.smpcore.challenge.ChallengeService;
-import com.zero624.smpcore.claim.ClaimCommands;
-import com.zero624.smpcore.claim.ClaimMovementHandler;
-import com.zero624.smpcore.claim.ClaimProtectionHandler;
-import com.zero624.smpcore.claim.ClaimService;
 import com.zero624.smpcore.codex.CodexCommands;
 import com.zero624.smpcore.codex.CodexService;
 import com.zero624.smpcore.config.SmpConfig;
+import com.zero624.smpcore.cosmetic.CosmeticCommands;
+import com.zero624.smpcore.cosmetic.CosmeticService;
 import com.zero624.smpcore.db.DatabaseManager;
 import com.zero624.smpcore.economy.EconomyCommands;
 import com.zero624.smpcore.economy.EconomyService;
@@ -20,10 +18,16 @@ import com.zero624.smpcore.enchant.EnchantCommands;
 import com.zero624.smpcore.enchant.EnchantSecurityHelper;
 import com.zero624.smpcore.enchant.XpMendingHandler;
 import com.zero624.smpcore.farming.CustomFarmingHandler;
+import com.zero624.smpcore.goal.ServerGoalCommands;
+import com.zero624.smpcore.goal.ServerGoalService;
+import com.zero624.smpcore.guild.GuildCommands;
+import com.zero624.smpcore.guild.GuildService;
 import com.zero624.smpcore.item.ShowItemCommands;
 import com.zero624.smpcore.item.SpecialItemHandlers;
 import com.zero624.smpcore.item.TicketCommands;
 import com.zero624.smpcore.menu.MenuCommands;
+import com.zero624.smpcore.quest.QuestCommands;
+import com.zero624.smpcore.quest.QuestService;
 import com.zero624.smpcore.shop.DynamicShopService;
 import com.zero624.smpcore.shop.ShopCommands;
 import com.zero624.smpcore.stock.StockCommands;
@@ -31,6 +35,7 @@ import com.zero624.smpcore.stock.StockService;
 import com.zero624.smpcore.trade.TradeCommands;
 import com.zero624.smpcore.util.GuiReturnRegistry;
 import com.zero624.smpcore.util.SpawnDeathHungerHandler;
+import com.zero624.smpcore.util.SystemNoticeService;
 import net.fabricmc.api.DedicatedServerModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -52,15 +57,17 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
 
     private static SmpConfig config;
     private static DatabaseManager database;
+    private static SystemNoticeService noticeService;
     private static EconomyService economyService;
     private static DynamicShopService dynamicShopService;
     private static ChallengeService challengeService;
     private static CodexService codexService;
     private static StockService stockService;
     private static AuctionService auctionService;
-    private static ClaimService claimService;
-    private static ClaimMovementHandler claimMovementHandler;
-    private static ClaimProtectionHandler claimProtectionHandler;
+    private static CosmeticService cosmeticService;
+    private static ServerGoalService serverGoalService;
+    private static QuestService questService;
+    private static GuildService guildService;
 
     @Override
     public void onInitializeServer() {
@@ -77,8 +84,11 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             throw new RuntimeException("Failed to initialize SMP Core SQLite database", e);
         }
 
-        // Phase 1-2: Economy, Dynamic Shop, Enchants, Custom Farming
+        // Phase 1-2: Economy, Notices & One-Time Land Claim Removal Refund Migration
+        noticeService = new SystemNoticeService(database);
         economyService = new EconomyService(database, config);
+        noticeService.runLandClaimRemovalMigration(economyService, config);
+
         dynamicShopService = new DynamicShopService(database, economyService, config);
         CustomEnchantToggleService.init(database);
         CustomEnchantHandler.register();
@@ -96,15 +106,20 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
         SpecialItemHandlers.registerKeepInvTicket(database);
         TradeCommands.registerEvents();
 
-        // Phase 4: Stock Market, Player Auction House & Chunk Land Claims
+        // Phase 4: Stock Market & Player Auction House
         stockService = new StockService(database, economyService, config);
         stockService.loadOrInitStocks();
         auctionService = new AuctionService(database, economyService, config);
-        claimService = new ClaimService(database, economyService, config);
-        claimService.loadAll();
-        claimMovementHandler = new ClaimMovementHandler(claimService, challengeService);
-        claimProtectionHandler = new ClaimProtectionHandler(claimService, challengeService);
-        claimProtectionHandler.registerEvents();
+
+        // Phase 5: Cosmetics, Server-Wide Goals, Rotating Personal Quests & Guilds
+        cosmeticService = new CosmeticService(database, economyService, config);
+        serverGoalService = new ServerGoalService(database, economyService, dynamicShopService, config);
+        serverGoalService.loadOrInit();
+        serverGoalService.registerEvents();
+        questService = new QuestService(database, economyService, config);
+        questService.registerEvents();
+        guildService = new GuildService(database, economyService, config);
+        guildService.loadAll();
 
         // Initialize modded item integrations (Gone Fishing!) once all mods have registered items
         ServerLifecycleEvents.SERVER_STARTING.register(server -> {
@@ -121,11 +136,15 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             CodexCommands.register(dispatcher, codexService, config);
             StockCommands.register(dispatcher, stockService, economyService, config);
             AuctionCommands.register(dispatcher, auctionService, economyService, config);
-            ClaimCommands.register(dispatcher, claimService, claimMovementHandler, economyService, config);
+            CosmeticCommands.register(dispatcher, cosmeticService, economyService, config);
+            ServerGoalCommands.register(dispatcher, serverGoalService, economyService, config);
+            QuestCommands.register(dispatcher, questService, economyService, config);
+            GuildCommands.register(dispatcher, guildService, economyService, config);
             TradeCommands.register(dispatcher, economyService, config);
             TicketCommands.register(dispatcher, economyService, config);
             ShowItemCommands.register(dispatcher);
-            MenuCommands.register(dispatcher, config, economyService, dynamicShopService, challengeService, codexService, stockService, auctionService, claimService, claimMovementHandler);
+            MenuCommands.register(dispatcher, config, economyService, dynamicShopService, challengeService,
+                    codexService, stockService, auctionService, cosmeticService, serverGoalService, questService, guildService);
         });
 
         // Register disconnect/shutdown safety for GUI item containers
@@ -134,7 +153,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
         // Keep hunger/saturation when dying near spawn (including bed/anchor)
         SpawnDeathHungerHandler.register();
 
-        // Ensure player economy account exists on join, greet new players, and deliver offline AH notices
+        // Ensure player economy account exists on join, greet new players, and deliver offline notices
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             var player = handler.getPlayer();
             boolean isNew = economyService.ensureAccount(player.getUUID(), player.getName().getString());
@@ -152,23 +171,28 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
                         .append(Component.literal("초기 지원금 " + config.formatMoney(config.starterBalance))
                                 .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
                         .append(Component.literal("가 지급되었습니다.").withStyle(ChatFormatting.WHITE)));
-                player.sendSystemMessage(Component.literal("  상점·인챈트 강화소·주식·도감·거래소 등 모든 기능: ")
+                player.sendSystemMessage(Component.literal("  상점·강화소·퀘스트·공동목표·길드·치장 등 모든 기능: ")
                         .withStyle(ChatFormatting.GRAY)
                         .append(menuBtn));
             }
+            noticeService.deliverOnJoin(player);
             auctionService.notifyPlayerOnJoin(player);
-            claimService.syncPlayerName(player.getUUID(), player.getName().getString());
-            claimMovementHandler.onPlayerJoin(player);
+            serverGoalService.onPlayerJoin(player);
+            questService.onPlayerJoin(player);
+            guildService.syncPlayerName(player);
+            cosmeticService.refreshPlayerAppearance(player);
         });
 
         // Evict per-player in-memory caches on disconnect to keep heap bounded
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
-            var id = handler.getPlayer().getUUID();
+            var player = handler.getPlayer();
+            var id = player.getUUID();
             economyService.evictCache(id);
             stockService.evictCache(id);
-            claimService.onPlayerDisconnect(id);
-            claimMovementHandler.onPlayerDisconnect(id);
-            claimProtectionHandler.onPlayerDisconnect(id);
+            cosmeticService.evictCache(id);
+            serverGoalService.onPlayerDisconnect(player);
+            questService.onPlayerDisconnect(id);
+            guildService.onPlayerDisconnect(id);
             EnchantSecurityHelper.onPlayerDisconnect(id);
             XpMendingHandler.onPlayerDisconnect(id);
             ShowItemCommands.onPlayerDisconnect(id);
@@ -180,32 +204,61 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             challengeService.tick(server);
             codexService.tick(server);
             stockService.tick(server);
-            claimMovementHandler.tick(server);
+            cosmeticService.tick(server);
+            serverGoalService.tick(server);
+            questService.tick(server);
+            guildService.tick(server);
             EnchantSecurityHelper.tick(server);
             SpecialItemHandlers.tick(server);
         });
 
-        // Clean shutdown AFTER all players have disconnected and worlds are saved
+        // Close open guild chests (returning cursor items safely before player save) and flush state
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            if (guildService != null) {
+                guildService.closeAllOpenChests();
+                guildService.flushAllChests(server.registryAccess());
+            }
+            if (questService != null) {
+                questService.flushAll();
+            }
+            if (serverGoalService != null) {
+                serverGoalService.flushState();
+            }
+        });
+
+        // Final flush & clean shutdown AFTER all players have disconnected and worlds are saved
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            if (guildService != null) {
+                guildService.flushAllChests(server.registryAccess());
+            }
+            if (questService != null) {
+                questService.flushAll();
+            }
+            if (serverGoalService != null) {
+                serverGoalService.flushState();
+            }
             if (database != null) {
                 database.close();
             }
         });
 
         ServerLifecycleEvents.SERVER_STARTED.register(server ->
-                LOGGER.info("SMP Core ready on Minecraft {} (Economy, Shop, Enchants, 24 Challenges, Codex, Stocks, Auction, Claims active)",
+                LOGGER.info("SMP Core ready on Minecraft {} (Economy, Shop, Enchants, 24 Challenges, Codex, Stocks, Auction, Cosmetics, Server Goals, Quests, Guilds active)",
                         server.getServerVersion())
         );
     }
 
     public static SmpConfig getConfig() { return config; }
     public static DatabaseManager getDatabase() { return database; }
+    public static SystemNoticeService getNotices() { return noticeService; }
     public static EconomyService getEconomy() { return economyService; }
     public static DynamicShopService getShop() { return dynamicShopService; }
     public static ChallengeService getChallenges() { return challengeService; }
     public static CodexService getCodex() { return codexService; }
     public static StockService getStocks() { return stockService; }
     public static AuctionService getAuction() { return auctionService; }
-    public static ClaimService getClaims() { return claimService; }
-    public static ClaimMovementHandler getClaimMovement() { return claimMovementHandler; }
+    public static CosmeticService getCosmetics() { return cosmeticService; }
+    public static ServerGoalService getServerGoals() { return serverGoalService; }
+    public static QuestService getQuests() { return questService; }
+    public static GuildService getGuilds() { return guildService; }
 }

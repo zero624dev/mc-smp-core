@@ -716,7 +716,19 @@ public class ChallengeService {
 
         if (finishedType == null) return;
 
-        double bonusMult = sorted.size() >= 10 ? 1.5 : 1.0;
+        double serverGoalMult = (SmpCoreMod.getServerGoals() != null)
+                ? SmpCoreMod.getServerGoals().getChallengeRewardMultiplier()
+                : 1.0;
+        double bonusMult = (sorted.size() >= 10 ? 1.5 : 1.0) * serverGoalMult;
+
+        if (SmpCoreMod.getQuests() != null) {
+            for (var entry : sorted) {
+                ServerPlayer sp = server.getPlayerList().getPlayer(entry.getKey());
+                if (sp != null) {
+                    SmpCoreMod.getQuests().onChallengeParticipated(sp);
+                }
+            }
+        }
 
         broadcastToUnmuted(server, Component.literal("===== [ 챌린지 종료: " + finishedType.title() + " ] =====")
                 .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
@@ -727,6 +739,8 @@ public class ChallengeService {
         }
 
         // Group tied scores and split the pooled slot rewards evenly across tied players (prevents tie-farming)
+        record ChallengePayout(UUID uuid, String name, long gold) {}
+        List<ChallengePayout> guildBonusPayouts = new ArrayList<>();
         List<Component> podiumMessages = new ArrayList<>();
         db.executeInTransaction(conn -> {
             long now = Instant.now().getEpochSecond();
@@ -769,6 +783,7 @@ public class ChallengeService {
 
                     try {
                         economy.depositInTx(conn, uuid, name, rewardGold, "CHALLENGE_REWARD:" + finishedType.id() + ":rank" + rank);
+                        guildBonusPayouts.add(new ChallengePayout(uuid, name, rewardGold));
                     } catch (ArithmeticException e) {
                         SmpCoreMod.LOGGER.error("Failed to deposit challenge reward (balance overflow) to {} ({})", name, uuid, e);
                     }
@@ -791,6 +806,19 @@ public class ChallengeService {
 
         for (Component line : podiumMessages) {
             broadcastToUnmuted(server, line);
+        }
+
+        if (SmpCoreMod.getGuilds() != null) {
+            for (ChallengePayout p : guildBonusPayouts) {
+                SmpCoreMod.getGuilds().distributeActivityBonus(
+                        server,
+                        p.uuid(),
+                        p.name(),
+                        null,
+                        p.gold(),
+                        com.zero624.smpcore.guild.GuildService.BonusSource.CHALLENGE
+                );
+            }
         }
     }
 

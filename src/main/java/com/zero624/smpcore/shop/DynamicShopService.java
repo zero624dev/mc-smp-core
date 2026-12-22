@@ -396,12 +396,20 @@ public class DynamicShopService {
         return catalog.stream().filter(d -> getState(d).specialty()).toList();
     }
 
+    public ShopItemDef getByItem(Item item) {
+        return byItem.get(item);
+    }
+
     public MarketPriceState getState(ShopItemDef def) {
         return marketStates.getOrDefault(def.id(), new MarketPriceState(def.basePrice(), def.basePrice(), 0L, false));
     }
 
     public long getEffectivePrice(ShopItemDef def) {
-        return getState(def).effectivePrice(config.specialtyMultiplier);
+        long base = getState(def).effectivePrice(config.specialtyMultiplier);
+        double buffMult = (SmpCoreMod.getServerGoals() != null)
+                ? SmpCoreMod.getServerGoals().getShopPriceMultiplier()
+                : 1.0;
+        return Math.max(1L, Math.round(base * buffMult));
     }
 
     public int countInInventory(ServerPlayer player, Item item) {
@@ -465,7 +473,27 @@ public class DynamicShopService {
             inv.getItem(step[0]).shrink(step[1]);
         }
         incrementVolume(def.id(), toRemoveTotal);
+        notifySaleHooks(player, toRemoveTotal, earned);
         return new SellResult(toRemoveTotal, earned);
+    }
+
+    private void notifySaleHooks(ServerPlayer player, int itemsSold, long goldEarned) {
+        if (SmpCoreMod.getQuests() != null) {
+            SmpCoreMod.getQuests().onShopSold(player, itemsSold, goldEarned);
+        }
+        if (SmpCoreMod.getServerGoals() != null) {
+            SmpCoreMod.getServerGoals().onPlayerShopGoldEarned(player, goldEarned);
+        }
+        if (goldEarned > 0L && SmpCoreMod.getGuilds() != null) {
+            SmpCoreMod.getGuilds().distributeActivityBonus(
+                    player.level().getServer(),
+                    player.getUUID(),
+                    player.getName().getString(),
+                    null,
+                    goldEarned,
+                    com.zero624.smpcore.guild.GuildService.BonusSource.SHOP
+            );
+        }
     }
 
     public SellResult estimateInventorySellAll(ServerPlayer player) {
@@ -544,6 +572,7 @@ public class DynamicShopService {
             inv.getItem(slot).setCount(0);
         }
         incrementVolumes(soldMap);
+        notifySaleHooks(player, totalItems, totalEarned);
         return new SellResult(totalItems, totalEarned);
     }
 
@@ -614,6 +643,7 @@ public class DynamicShopService {
             container.setItem(slot, ItemStack.EMPTY);
         }
         incrementVolumes(soldMap);
+        notifySaleHooks(player, totalItems, totalEarned);
         return new SellResult(totalItems, totalEarned);
     }
 

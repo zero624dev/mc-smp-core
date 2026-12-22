@@ -13,7 +13,9 @@
     "MerchantResultSlotMixin",
     "AnimalLoveMixin",
     "CartographyTableMenuMixin",
-    "CrafterBlockMixin"
+    "CrafterBlockMixin",
+    "PlayerDisplayNameMixin",
+    "ServerPlayerTabListMixin"
   ],
   "injectors": {
     "defaultRequire": 1
