@@ -102,11 +102,12 @@ public class DynamicShopService {
         add(Items.DIAMOND, "다이아몬드", ShopCategory.MINING, 220);
         add(Items.EMERALD, "에메랄드", ShopCategory.MINING, 22);
 
-        // 전리품 (Mob Drops — 12종)
+        // 전리품 (Mob Drops — 13종)
         add(Items.ROTTEN_FLESH, "썩은 살점", ShopCategory.MOB_DROPS, 5);
         add(Items.BONE, "뼈", ShopCategory.MOB_DROPS, 10);
         add(Items.STRING, "실", ShopCategory.MOB_DROPS, 9);
         add(Items.SPIDER_EYE, "거미 눈", ShopCategory.MOB_DROPS, 8);
+        add(Items.LEATHER, "가죽", ShopCategory.MOB_DROPS, 12);
         add(Items.GUNPOWDER, "화약", ShopCategory.MOB_DROPS, 13);
         add(Items.ENDER_PEARL, "엔더 진주", ShopCategory.MOB_DROPS, 12);
         add(Items.SLIME_BALL, "슬라임볼", ShopCategory.MOB_DROPS, 24);
