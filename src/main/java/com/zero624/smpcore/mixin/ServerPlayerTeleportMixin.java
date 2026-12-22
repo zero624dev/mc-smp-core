@@ -1,10 +1,13 @@
 package com.zero624.smpcore.mixin;
 
 import com.zero624.smpcore.SmpCoreMod;
+import com.zero624.smpcore.challenge.ChallengeService;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.entity.Entity;
+import net.minecraft.util.Prediction;
 import net.minecraft.world.entity.Relative;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.portal.TeleportTransition;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -38,6 +41,22 @@ public abstract class ServerPlayerTeleportMixin {
         ServerPlayer sp = cir.getReturnValue();
         if (sp != null && SmpCoreMod.getChallenges() != null) {
             SmpCoreMod.getChallenges().onPlayerTeleported(sp);
+        }
+    }
+
+    @Inject(method = "drop(Z)V", at = @At("HEAD"), cancellable = true)
+    private void smpcore$blockBombDropKey(boolean dropAll, CallbackInfo ci) {
+        ServerPlayer self = (ServerPlayer) (Object) this;
+        if (ChallengeService.isBombTag(self.getInventory().getSelectedItem())) {
+            self.inventoryMenu.broadcastFullState();
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "drop(Lnet/minecraft/world/item/ItemStack;ZLnet/minecraft/util/Prediction;)Lnet/minecraft/world/entity/item/ItemEntity;", at = @At("HEAD"), cancellable = true)
+    private void smpcore$blockBombDropStack(ItemStack stack, boolean throwRandomly, Prediction prediction, CallbackInfoReturnable<ItemEntity> cir) {
+        if (ChallengeService.isBombTag(stack)) {
+            cir.setReturnValue(null);
         }
     }
 }

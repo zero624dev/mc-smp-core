@@ -11,6 +11,7 @@ import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -61,6 +62,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RespawnAnchorBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.scores.DisplaySlot;
@@ -253,13 +255,10 @@ public class ChallengeService {
         if (sp == null) return;
         stripBombItems(sp);
         ItemStack bomb = createBombItem();
+        // Only add physical indicator TNT if there is a free slot — never drop the player's own items on the ground!
         if (!sp.getInventory().add(bomb)) {
-            ItemStack prev = sp.getInventory().getItem(0);
-            if (!prev.isEmpty()) {
-                sp.level().addFreshEntity(new net.minecraft.world.entity.item.ItemEntity(
-                        sp.level(), sp.getX(), sp.getY() + 0.5, sp.getZ(), prev));
-            }
-            sp.getInventory().setItem(0, bomb);
+            sp.sendOverlayMessage(Component.literal("💣 인벤토리가 가득 차 폭탄 아이템 표시가 생략되었습니다 (폭탄 보유 중!)")
+                    .withStyle(ChatFormatting.RED));
         }
     }
 
@@ -322,22 +321,28 @@ public class ChallengeService {
             }
         });
 
-        // Track player-placed grass blocks & block bonemeal during TOUCH_GRASS
+        // Block placing/using bomb TNT anywhere + track player-placed grass & block bonemeal during TOUCH_GRASS
         UseBlockCallback.EVENT.register((player, world, hand, hitResult) -> {
-            if (phase == Phase.IDLE || world.isClientSide() || !(player instanceof ServerPlayer sp)) {
-                return InteractionResult.PASS;
-            }
-            if (currentType != ChallengeType.TOUCH_GRASS) {
+            if (world.isClientSide() || !(player instanceof ServerPlayer sp)) {
                 return InteractionResult.PASS;
             }
             ItemStack held = sp.getItemInHand(hand);
+            if (isBombTag(held)) {
+                sp.sendOverlayMessage(Component.literal("[챌린지] 폭탄 아이템은 설치하거나 사용할 수 없습니다!")
+                        .withStyle(ChatFormatting.RED));
+                return InteractionResult.FAIL;
+            }
+            if (phase == Phase.IDLE || currentType != ChallengeType.TOUCH_GRASS) {
+                return InteractionResult.PASS;
+            }
             if (phase == Phase.ACTIVE && held.is(Items.BONE_MEAL)) {
                 sp.sendOverlayMessage(Component.literal("[챌린지] 풀 만지기 챌린지 중에는 뼛가루를 사용할 수 없습니다!")
                         .withStyle(ChatFormatting.YELLOW));
                 return InteractionResult.FAIL;
             }
             if (!sp.isCreative() && !held.isEmpty() && held.getItem() instanceof BlockItem blockItem) {
-                if (isGrassTargetBlock(blockItem.getBlock())) {
+                Block block = blockItem.getBlock();
+                if (isGrassTargetBlock(block)) {
                     String dim = world.dimension().identifier().toString();
                     BlockPos hitPos = hitResult.getBlockPos();
                     BlockPos placePos = world.getBlockState(hitPos).canBeReplaced()
@@ -345,8 +350,19 @@ public class ChallengeService {
                             : hitPos.relative(hitResult.getDirection()).immutable();
                     if (world.getBlockState(placePos).canBeReplaced()) {
                         playerPlacedBlocks.add(new DimBlockPos(dim, placePos));
+                        if (block == Blocks.TALL_GRASS || block == Blocks.LARGE_FERN) {
+                            playerPlacedBlocks.add(new DimBlockPos(dim, placePos.above()));
+                        }
                     }
                 }
+            }
+            return InteractionResult.PASS;
+        });
+
+        // Block putting bomb TNT into ItemFrames, ArmorStands, Allays, etc.
+        UseEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
+            if (!world.isClientSide() && player instanceof ServerPlayer sp && isBombTag(sp.getItemInHand(hand))) {
+                return InteractionResult.FAIL;
             }
             return InteractionResult.PASS;
         });
@@ -404,8 +420,15 @@ public class ChallengeService {
             return InteractionResult.FAIL; // cancel damage
         });
 
-        // Record pre-fall HP/totem state for MAX_FALL_SURVIVE
+        // Disable PVP among gathering arena participants + record pre-fall HP/totem state for MAX_FALL_SURVIVE
         ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) -> {
+            if (phase != Phase.IDLE && currentType != null && currentType.isGatheringType()
+                    && entity instanceof ServerPlayer victim
+                    && source.getEntity() instanceof ServerPlayer attacker
+                    && !victim.equals(attacker)
+                    && (gatheringParticipants.contains(victim.getUUID()) || gatheringParticipants.contains(attacker.getUUID()))) {
+                return false;
+            }
             if (phase == Phase.ACTIVE && currentType == ChallengeType.MAX_FALL_SURVIVE
                     && entity instanceof ServerPlayer victim
                     && source.is(DamageTypes.FALL)
@@ -502,7 +525,11 @@ public class ChallengeService {
                         String removed = keys.remove(random.nextInt(keys.size()));
                         set.remove(removed);
                     }
-                    setScore(sp, set.size());
+                    if (set.isEmpty()) {
+                        scores.remove(id);
+                    } else {
+                        setScore(sp, set.size());
+                    }
                     sp.sendSystemMessage(Component.literal("[맞아야 제맛] 사망하여 수집한 피해 유형의 절반을 잃었습니다! (남은: " + set.size() + "종)")
                             .withStyle(ChatFormatting.RED));
                 }
@@ -674,13 +701,34 @@ public class ChallengeService {
     }
 
     /** Called from StockService when a 2:1 split or 1:2 merge occurs. */
-    public void onStockSplitOrMerge(String symbol, boolean isSplit2To1) {
+    public void onStockSplitOrMerge(String symbol, boolean isSplit2To1, long mergeBeforePrice) {
         if (phase != Phase.ACTIVE || currentType != ChallengeType.STOCK_LOSS_KING) return;
         for (Map<String, SymbolTrack> map : stockTracks.values()) {
             map.computeIfPresent(symbol, (s, t) -> {
-                long nextQty = isSplit2To1 ? t.boughtQty() * 2L : t.boughtQty() / 2L;
-                return new SymbolTrack(nextQty, t.boughtCost(), t.realizedGross());
+                if (isSplit2To1) {
+                    return new SymbolTrack(t.boughtQty() * 2L, t.boughtCost(), t.realizedGross());
+                } else {
+                    long remainder = t.boughtQty() % 2L;
+                    long oddRefundGross = remainder * Math.max(0L, mergeBeforePrice);
+                    return new SymbolTrack(t.boughtQty() / 2L, t.boughtCost(), t.realizedGross() + oddRefundGross);
+                }
             });
+        }
+    }
+
+    /** Called from StockService after every 5-minute price cycle to refresh live STOCK_LOSS_KING leaderboard. */
+    public void onStockPricesUpdated(MinecraftServer server) {
+        if (phase != Phase.ACTIVE || currentType != ChallengeType.STOCK_LOSS_KING) return;
+        for (UUID uid : new ArrayList<>(stockTracks.keySet())) {
+            Double pct = computeStockReturnPercent(uid);
+            if (pct != null && pct < 0.0) {
+                scores.put(uid, Math.round((-pct) * 10.0) / 10.0);
+            } else {
+                scores.remove(uid);
+            }
+        }
+        if (server != null) {
+            updateActiveBossBar(server);
         }
     }
 
@@ -754,6 +802,9 @@ public class ChallengeService {
         if (phase == Phase.IDLE || currentType == null || !currentType.isGatheringType()) {
             return "현재 집결형 챌린지가 진행 중이 아닙니다.";
         }
+        if (!sp.isAlive() || sp.isSpectator() || sp.isCreative()) {
+            return "생존(서바이벌) 상태에서만 집결형 챌린지에 참가할 수 있습니다.";
+        }
         UUID id = sp.getUUID();
         if (gatheringParticipants.contains(id)) {
             return "이미 참가 중입니다!";
@@ -761,12 +812,23 @@ public class ChallengeService {
         if (gatheringLeftPlayers.contains(id)) {
             return "이미 중도 이탈하여 재참가할 수 없습니다.";
         }
-        ServerLevel arenaLevel = resolveArenaLevel(sp.level().getServer());
+        MinecraftServer server = sp.level().getServer();
+        ServerLevel arenaLevel = resolveArenaLevel(server);
         if (arenaLevel == null) {
             return "아레나 월드를 찾을 수 없습니다.";
         }
 
-        // Do not overwrite an existing DB return point
+        // Drain any stale return point from a previous session before saving the new one
+        if (pendingJoinRestoreTick.remove(id) != null) {
+            restorePlayerFromDb(server, sp);
+        } else {
+            ReturnPoint stale = loadReturnPoint(id);
+            if (stale != null && !sessionId.equals(stale.sessionId())) {
+                restorePlayerFromDb(server, sp);
+            }
+        }
+
+        // Do not overwrite an existing DB return point for the current session
         if (loadReturnPoint(id) == null) {
             sp.stopRiding();
             if (sp.isFallFlying()) sp.stopFallFlying();
@@ -779,8 +841,9 @@ public class ChallengeService {
             saveReturnPoint(rp);
         }
 
+        BlockPos safeArena = findSafeSurfacePos(arenaLevel, config.gatheringArenaX, config.gatheringArenaY, config.gatheringArenaZ);
         sp.resetFallDistance();
-        sp.teleportTo(arenaLevel, config.gatheringArenaX, config.gatheringArenaY, config.gatheringArenaZ,
+        sp.teleportTo(arenaLevel, safeArena.getX() + 0.5, safeArena.getY(), safeArena.getZ() + 0.5,
                 Set.of(), sp.getYRot(), sp.getXRot(), false);
         int graceTicks = Math.max(20, config.gatheringReturnGraceSeconds * 20);
         sp.addEffect(new MobEffectInstance(MobEffects.RESISTANCE, graceTicks, 4, false, false, true));
@@ -789,6 +852,45 @@ public class ChallengeService {
         participantNames.put(id, sp.getName().getString());
         SoundHelper.play(sp, SoundEvents.ENDERMAN_TELEPORT, 0.7f, 1.1f);
         return null;
+    }
+
+    private static BlockPos findSafeSurfacePos(ServerLevel level, double x, double preferredY, double z) {
+        int bx = (int) Math.floor(x);
+        int bz = (int) Math.floor(z);
+        int py = (int) Math.floor(preferredY);
+        BlockPos preferred = new BlockPos(bx, py, bz);
+        if (py > level.getMinY() + 1 && isStandable(level, preferred)) {
+            return preferred;
+        }
+        // Check surface heightmap first (prevents suffocating in hills or underground)
+        int surfY = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx, bz);
+        BlockPos surface = new BlockPos(bx, Math.max(level.getMinY() + 1, surfY), bz);
+        if (isStandable(level, surface)) {
+            return surface;
+        }
+        return findSafeRespawnPos(level, surface);
+    }
+
+    private static boolean isStandable(ServerLevel level, BlockPos pos) {
+        BlockState feet = level.getBlockState(pos);
+        BlockState head = level.getBlockState(pos.above());
+        BlockState below = level.getBlockState(pos.below());
+        return feet.getCollisionShape(level, pos).isEmpty()
+                && head.getCollisionShape(level, pos.above()).isEmpty()
+                && feet.getFluidState().isEmpty()
+                && !below.getCollisionShape(level, pos.below()).isEmpty();
+    }
+
+    /** Called during SERVER_STOPPING to safely restore online gathering participants and strip stray bomb items. */
+    public void onServerStopping(MinecraftServer server) {
+        if (server == null) return;
+        if (phase != Phase.IDLE && currentType != null && currentType.isGatheringType()) {
+            restoreAllParticipants(server);
+        } else {
+            for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+                stripBombItems(sp);
+            }
+        }
     }
 
     public String leaveGathering(ServerPlayer sp) {
@@ -958,7 +1060,9 @@ public class ChallengeService {
             if (server.getPlayerList().getPlayerCount() >= config.challengeMinPlayers) {
                 ticksUntilNextAuto--;
                 if (ticksUntilNextAuto <= 0) {
-                    startRandomChallenge(server);
+                    if (!startRandomChallenge(server)) {
+                        resetAutoTimer();
+                    }
                 }
             }
             return;
@@ -1021,7 +1125,8 @@ public class ChallengeService {
             ServerPlayer sp = server.getPlayerList().getPlayer(id);
             if (sp == null || !sp.isAlive() || sp.isCreative() || sp.isSpectator()) continue;
             if (sp.level() != arenaLevel) {
-                sp.teleportTo(arenaLevel, config.gatheringArenaX, config.gatheringArenaY, config.gatheringArenaZ,
+                BlockPos safeArena = findSafeSurfacePos(arenaLevel, config.gatheringArenaX, config.gatheringArenaY, config.gatheringArenaZ);
+                sp.teleportTo(arenaLevel, safeArena.getX() + 0.5, safeArena.getY(), safeArena.getZ() + 0.5,
                         Set.of(), sp.getYRot(), sp.getXRot(), false);
                 continue;
             }
@@ -1032,7 +1137,9 @@ public class ChallengeService {
                 double dist = Math.sqrt(distSq);
                 double nx = config.gatheringArenaX + (dx / dist) * (radius - 2.0);
                 double nz = config.gatheringArenaZ + (dz / dist) * (radius - 2.0);
-                sp.teleportTo(arenaLevel, nx, sp.getY(), nz, Set.of(), sp.getYRot(), sp.getXRot(), false);
+                BlockPos safeBound = findSafeSurfacePos(arenaLevel, nx, sp.getY(), nz);
+                sp.teleportTo(arenaLevel, safeBound.getX() + 0.5, safeBound.getY(), safeBound.getZ() + 0.5,
+                        Set.of(), sp.getYRot(), sp.getXRot(), false);
                 SoundHelper.play(sp, SoundEvents.NOTE_BLOCK_BASS.value(), 0.7f, 0.7f);
                 sp.sendOverlayMessage(Component.literal("[챌린지] 아레나 경계를 벗어날 수 없습니다! (이탈: /challenge leave)")
                         .withStyle(ChatFormatting.RED));
@@ -1043,7 +1150,7 @@ public class ChallengeService {
     private void tickRedLightGreenLight(MinecraftServer server) {
         rlglStateTicksLeft--;
         if (rlglState == RlglState.WARNING) {
-            if (rlglStateTicksLeft == 20 || rlglStateTicksLeft == 10 || rlglStateTicksLeft == 0) {
+            if (rlglStateTicksLeft == 29 || rlglStateTicksLeft == 19 || rlglStateTicksLeft == 9) {
                 for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
                     if (!mutedPlayers.contains(sp.getUUID())) {
                         SoundHelper.play(sp, SoundEvents.NOTE_BLOCK_PLING.value(), 0.8f, 1.3f);
@@ -1055,7 +1162,9 @@ public class ChallengeService {
             rlglRedElapsed++;
         }
 
+        boolean stateChanged = false;
         if (rlglStateTicksLeft <= 0) {
+            stateChanged = true;
             switch (rlglState) {
                 case GREEN -> {
                     rlglState = RlglState.WARNING;
@@ -1079,6 +1188,9 @@ public class ChallengeService {
                     rlglStateTicksLeft = 120 + random.nextInt(121); // 6~12s
                 }
             }
+        }
+        if (stateChanged) {
+            updateActiveBossBar(server);
         }
 
         for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
@@ -1139,6 +1251,11 @@ public class ChallengeService {
         setScore(holder, Math.round((held / 20.0) * 10.0) / 10.0);
 
         if (activeElapsedTicks % 20 == 0) {
+            for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+                if (!sp.getUUID().equals(hotPotatoHolder)) {
+                    stripBombItems(sp);
+                }
+            }
             holder.addEffect(new MobEffectInstance(MobEffects.GLOWING, 30, 0, false, false, false));
             holder.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 30, 0, false, false, false));
             ServerLevel lvl = holder.level();
@@ -1154,6 +1271,15 @@ public class ChallengeService {
 
     private void tickActiveChallenge5(MinecraftServer server) {
         if (currentType == null) return;
+        if (currentType == ChallengeType.GLUTTONY_FEAST) {
+            // Keep vanilla clients below 20/20 hunger (19/20 preserves sprinting + natural regen while allowing smooth eating)
+            for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+                if (!sp.isCreative() && !sp.isSpectator() && sp.isAlive() && sp.getFoodData().getFoodLevel() >= 20) {
+                    sp.getFoodData().setFoodLevel(19);
+                }
+            }
+            return;
+        }
         if (currentType != ChallengeType.ALTITUDE_EXTREME
                 && currentType != ChallengeType.WATER_MLG
                 && currentType != ChallengeType.BOAT_SPRINT
@@ -1215,17 +1341,20 @@ public class ChallengeService {
                     }
                 }
                 case LOW_HP_SURVIVAL -> {
-                    // Anti-AFK: every 10s check if player moved >= 5.0 blocks horizontally from window anchor
+                    // Anti-AFK (and anti-reconnect-reset): must move >= 5.0 blocks horizontally from anchor; re-verified every 10s
                     Vec3 anchor = lowHpWindowAnchor.get(id);
                     if (anchor == null) {
                         lowHpWindowAnchor.put(id, pos);
                         lowHpWindowTicks.put(id, 0);
-                        lowHpWindowActive.add(id);
+                        lowHpWindowActive.remove(id);
                     } else {
+                        double distNow = Math.hypot(pos.x - anchor.x, pos.z - anchor.z);
+                        if (distNow >= LOW_HP_MIN_MOVE_DIST) {
+                            lowHpWindowActive.add(id);
+                        }
                         int wt = lowHpWindowTicks.merge(id, 5, Integer::sum);
                         if (wt >= LOW_HP_CHECK_INTERVAL_TICKS) {
-                            double dist = Math.hypot(pos.x - anchor.x, pos.z - anchor.z);
-                            if (dist >= LOW_HP_MIN_MOVE_DIST) {
+                            if (distNow >= LOW_HP_MIN_MOVE_DIST) {
                                 lowHpWindowActive.add(id);
                             } else {
                                 lowHpWindowActive.remove(id);
@@ -1255,8 +1384,8 @@ public class ChallengeService {
                         .map(ResourceKey::identifier).orElse(null);
                 if (biomeId == null) continue;
                 Set<Identifier> set = visitedBiomes.computeIfAbsent(id, k -> new HashSet<>());
-                if (set.add(biomeId)) {
-                    setScore(sp, Math.max(0, set.size() - 1));
+                if (set.add(biomeId) && set.size() > 1) {
+                    setScore(sp, set.size() - 1);
                     sp.sendOverlayMessage(Component.literal("[전국 팔도 유람] 새 바이옴 발견! (" + (set.size() - 1) + "종)")
                             .withStyle(ChatFormatting.AQUA));
                 }
@@ -1422,7 +1551,6 @@ public class ChallengeService {
             if (currentType == ChallengeType.LOW_HP_SURVIVAL) {
                 lowHpWindowAnchor.put(id, sp.position());
                 lowHpWindowTicks.put(id, 0);
-                lowHpWindowActive.add(id);
             }
         }
 
@@ -1480,25 +1608,43 @@ public class ChallengeService {
 
         // Compute final sorted rankings per challenge type
         List<Map.Entry<UUID, Double>> sorted;
+        List<UUID> participationOnlyUuids = new ArrayList<>();
+        boolean forceHolderFirst = false;
         if (finishedType == ChallengeType.REVERSE_HOT_POTATO && finishedBombHolder != null) {
-            List<Map.Entry<UUID, Double>> list = new ArrayList<>();
-            double holderSecs = Math.round((hotPotatoHeldTicks.getOrDefault(finishedBombHolder, 0) / 20.0) * 10.0) / 10.0;
-            list.add(Map.entry(finishedBombHolder, holderSecs));
-            this.scores.entrySet().stream()
-                    .filter(e -> !e.getKey().equals(finishedBombHolder))
-                    .sorted(Map.Entry.<UUID, Double>comparingByValue().reversed())
-                    .forEach(list::add);
-            sorted = list;
+            Set<UUID> allInvolved = new HashSet<>(gatheringParticipants);
+            allInvolved.addAll(this.scores.keySet());
+            allInvolved.add(finishedBombHolder);
+            if (allInvolved.size() < 2) {
+                sorted = List.of();
+                participationOnlyUuids.addAll(allInvolved);
+            } else {
+                forceHolderFirst = true;
+                List<Map.Entry<UUID, Double>> list = new ArrayList<>();
+                double holderSecs = Math.round((hotPotatoHeldTicks.getOrDefault(finishedBombHolder, 0) / 20.0) * 10.0) / 10.0;
+                list.add(Map.entry(finishedBombHolder, holderSecs));
+                this.scores.entrySet().stream()
+                        .filter(e -> !e.getKey().equals(finishedBombHolder))
+                        .sorted(Map.Entry.<UUID, Double>comparingByValue().reversed())
+                        .forEach(list::add);
+                sorted = list;
+            }
         } else if (finishedType == ChallengeType.STOCK_LOSS_KING) {
             List<Map.Entry<UUID, Double>> list = new ArrayList<>();
+            List<UUID> qualifiedAll = new ArrayList<>();
             for (UUID uid : stockTracks.keySet()) {
                 Double pct = computeStockReturnPercent(uid);
-                if (pct != null && pct < 0.0) {
-                    list.add(Map.entry(uid, Math.round((-pct) * 10.0) / 10.0));
+                if (pct != null) {
+                    qualifiedAll.add(uid);
+                    if (pct < 0.0) {
+                        list.add(Map.entry(uid, Math.round((-pct) * 10.0) / 10.0));
+                    }
                 }
             }
             list.sort(Map.Entry.<UUID, Double>comparingByValue().reversed());
             sorted = list;
+            if (sorted.isEmpty() && !qualifiedAll.isEmpty()) {
+                participationOnlyUuids.addAll(qualifiedAll);
+            }
         } else {
             sorted = this.scores.entrySet().stream()
                     .sorted(Map.Entry.<UUID, Double>comparingByValue().reversed())
@@ -1534,16 +1680,43 @@ public class ChallengeService {
                     SmpCoreMod.getQuests().onChallengeParticipated(sp);
                 }
             }
+            for (UUID uid : participationOnlyUuids) {
+                ServerPlayer sp = server.getPlayerList().getPlayer(uid);
+                if (sp != null) {
+                    SmpCoreMod.getQuests().onChallengeParticipated(sp);
+                }
+            }
         }
 
         broadcastToUnmuted(server, Component.literal("===== [ 챌린지 종료: " + finishedType.title() + " ] =====")
                 .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
 
-        if (sorted.isEmpty()) {
+        if (sorted.isEmpty() && participationOnlyUuids.isEmpty()) {
             broadcastToUnmuted(server, Component.literal("유효 참여 기록이 없어 보상이 지급되지 않았습니다.").withStyle(ChatFormatting.GRAY));
             return;
         }
 
+        if (sorted.isEmpty() && !participationOnlyUuids.isEmpty()) {
+            long partGold = Math.max(50L, Math.round(50L * serverGoalMult));
+            db.executeInTransaction(conn -> {
+                for (UUID uid : participationOnlyUuids) {
+                    String name = namesSnapshot.getOrDefault(uid, "Player");
+                    try {
+                        economy.depositInTx(conn, uid, name, partGold, "CHALLENGE_PARTICIPATION:" + finishedType.id());
+                    } catch (ArithmeticException e) {
+                        SmpCoreMod.LOGGER.error("Failed to deposit challenge participation reward to {} ({})", name, uid, e);
+                    }
+                }
+                return null;
+            });
+            String reason = (finishedType == ChallengeType.STOCK_LOSS_KING)
+                    ? "전원 수익 달성! 유효 투자자(" + participationOnlyUuids.size() + "명)에게 참가상 " + config.formatMoney(partGold) + " 지급!"
+                    : "참가 인원 부족(2인 미만)으로 참가상 " + config.formatMoney(partGold) + "만 지급되었습니다.";
+            broadcastToUnmuted(server, Component.literal(reason).withStyle(ChatFormatting.YELLOW));
+            return;
+        }
+
+        final boolean holderGuaranteedFirst = forceHolderFirst;
         record ChallengePayout(UUID uuid, String name, long gold) {}
         List<ChallengePayout> guildBonusPayouts = new ArrayList<>();
         List<Component> podiumMessages = new ArrayList<>();
@@ -1553,8 +1726,12 @@ public class ChallengeService {
             while (i < sorted.size()) {
                 double rawVal = sorted.get(i).getValue();
                 int groupStart = i;
-                while (i < sorted.size() && Double.compare(sorted.get(i).getValue(), rawVal) == 0) {
-                    i++;
+                if (holderGuaranteedFirst && i == 0) {
+                    i = 1; // Final bomb holder is strictly solo 1st place (never tied with 2nd)
+                } else {
+                    while (i < sorted.size() && Double.compare(sorted.get(i).getValue(), rawVal) == 0) {
+                        i++;
+                    }
                 }
                 int groupSize = i - groupStart;
                 int rank = groupStart + 1;

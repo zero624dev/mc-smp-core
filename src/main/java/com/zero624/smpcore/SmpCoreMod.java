@@ -214,6 +214,9 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
 
         // Close open guild chests (returning cursor items safely before player save) and flush state
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            if (challengeService != null) {
+                challengeService.onServerStopping(server);
+            }
             if (guildService != null) {
                 guildService.closeAllOpenChests();
                 guildService.flushAllChests(server.registryAccess());

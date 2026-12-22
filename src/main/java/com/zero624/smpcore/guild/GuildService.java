@@ -40,9 +40,9 @@ public class GuildService {
 
     public static class GuildData {
         public final long id;
-        public String name;
-        public String tag;
-        public GuildTagColor tagColor;
+        public volatile String name;
+        public volatile String tag;
+        public volatile GuildTagColor tagColor;
         public UUID leaderUuid;
         public String leaderName;
         public long bankBalance;

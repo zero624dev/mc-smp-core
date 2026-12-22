@@ -181,10 +181,14 @@ public final class GuildCommands {
                                                     return 1;
                                                 }))))
                         .then(Commands.literal("rename")
-                                .then(Commands.argument("name", StringArgument.word())
+                                .then(Commands.argument("name", StringArgument.greedyString())
                                         .executes(ctx -> {
                                             ServerPlayer sp = ctx.getSource().getPlayerOrException();
-                                            String newName = StringArgument.getString(ctx, "name");
+                                            String newName = StringArgument.getString(ctx, "name").trim();
+                                            if (newName.isEmpty() || newName.contains(" ")) {
+                                                ctx.getSource().sendFailure(Component.literal("[길드] 사용법: /guild rename <새이름> (공백 없이 2~12자)"));
+                                                return 0;
+                                            }
                                             String err = guilds.renameGuild(sp, newName);
                                             if (err != null) {
                                                 ctx.getSource().sendFailure(Component.literal("[길드] " + err));
@@ -194,10 +198,14 @@ public final class GuildCommands {
                                             return 1;
                                         })))
                         .then(Commands.literal("tag")
-                                .then(Commands.argument("tag", StringArgument.word())
+                                .then(Commands.argument("tag", StringArgument.greedyString())
                                         .executes(ctx -> {
                                             ServerPlayer sp = ctx.getSource().getPlayerOrException();
-                                            String newTag = StringArgument.getString(ctx, "tag");
+                                            String newTag = StringArgument.getString(ctx, "tag").trim();
+                                            if (newTag.isEmpty() || newTag.contains(" ")) {
+                                                ctx.getSource().sendFailure(Component.literal("[길드] 사용법: /guild tag <새태그> (공백 없이 2~4자)"));
+                                                return 0;
+                                            }
                                             String err = guilds.setTag(sp, newTag);
                                             if (err != null) {
                                                 ctx.getSource().sendFailure(Component.literal("[길드] " + err));

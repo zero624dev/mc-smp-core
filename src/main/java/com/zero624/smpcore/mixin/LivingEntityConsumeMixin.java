@@ -17,7 +17,13 @@ public abstract class LivingEntityConsumeMixin {
     @Shadow
     protected ItemStack useItem;
 
-    @Inject(method = "completeUsingItem", at = @At("HEAD"))
+    @Inject(
+            method = "completeUsingItem",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/item/ItemStack;finishUsingItem(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;)Lnet/minecraft/world/item/ItemStack;"
+            )
+    )
     private void smpcore$onCompleteUsingItem(CallbackInfo ci) {
         if (!((Object) this instanceof ServerPlayer sp)) return;
         if (this.useItem == null || this.useItem.isEmpty()) return;

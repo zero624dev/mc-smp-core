@@ -309,6 +309,9 @@ public class StockService {
         if (!splitBroadcasts.isEmpty()) {
             holdingsCache.clear();
         }
+        if (SmpCoreMod.getChallenges() != null) {
+            SmpCoreMod.getChallenges().onStockPricesUpdated(server);
+        }
 
         ticksUntilNextCycle = cycleTicks();
         marketVersion.incrementAndGet();
@@ -588,7 +591,7 @@ public class StockService {
                             .withStyle(ChatFormatting.GREEN)));
             db.runAfterCommit(() -> {
                 if (SmpCoreMod.getChallenges() != null) {
-                    SmpCoreMod.getChallenges().onStockSplitOrMerge(symbol, true);
+                    SmpCoreMod.getChallenges().onStockSplitOrMerge(symbol, true, 0L);
                 }
             });
             return new SplitOutcome(newPrice, adjustedPrev);
@@ -661,9 +664,10 @@ public class StockService {
                     .append(Component.literal("1:2 액면 병합 실행! (주가 " + config.formatMoney(beforePrice)
                             + " → " + config.formatMoney(newPrice) + ", 단주는 현금 정산)")
                             .withStyle(ChatFormatting.RED)));
+            final long mergeBeforePrice = beforePrice;
             db.runAfterCommit(() -> {
                 if (SmpCoreMod.getChallenges() != null) {
-                    SmpCoreMod.getChallenges().onStockSplitOrMerge(symbol, false);
+                    SmpCoreMod.getChallenges().onStockSplitOrMerge(symbol, false, mergeBeforePrice);
                 }
             });
             curPrice = newPrice;

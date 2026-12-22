@@ -18,7 +18,8 @@
     "ServerPlayerTabListMixin",
     "PlayerConsumeMixin",
     "LivingEntityConsumeMixin",
-    "ServerPlayerTeleportMixin"
+    "ServerPlayerTeleportMixin",
+    "BombContainerGuardMixin"
   ],
   "injectors": {
     "defaultRequire": 1
