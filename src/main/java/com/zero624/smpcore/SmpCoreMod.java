@@ -180,6 +180,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             serverGoalService.onPlayerJoin(player);
             questService.onPlayerJoin(player);
             guildService.syncPlayerName(player);
+            guildService.deliverOfflineBonusNotices(player);
             cosmeticService.refreshPlayerAppearance(player);
         });
 

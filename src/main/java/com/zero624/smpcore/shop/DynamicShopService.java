@@ -336,53 +336,59 @@ public class DynamicShopService {
 
             double capGold = Math.max(1.0, config.volumePressureCapGold);
             double maxDrop = Math.clamp(config.maxVolumePressureDrop, 0.0, 0.50);
+            java.util.Set<String> specialtySet = new java.util.HashSet<>(specialtyIds);
 
-            for (ShopItemDef def : catalog) {
-                MarketPriceState oldState = marketStates.getOrDefault(
-                        def.id(),
-                        new MarketPriceState(def.basePrice(), def.basePrice(), 0L, false)
-                );
+            try (PreparedStatement hist = conn.prepareStatement("""
+                    INSERT INTO shop_volume_history (item_id, category, volume, avg_price, cycle_timestamp)
+                    VALUES (?, ?, ?, ?, ?)
+                    """);
+                 PreparedStatement upd = conn.prepareStatement("""
+                    UPDATE shop_market_state
+                    SET current_price = ?, previous_price = ?, cycle_volume = 0, is_specialty = ?, updated_at = ?
+                    WHERE item_id = ?
+                    """)) {
+                boolean hasHistoryBatch = false;
+                for (ShopItemDef def : catalog) {
+                    MarketPriceState oldState = marketStates.getOrDefault(
+                            def.id(),
+                            new MarketPriceState(def.basePrice(), def.basePrice(), 0L, false)
+                    );
 
-                // Record cycle volume history for Phase 4 Stock System
-                if (oldState.cycleVolume() > 0) {
-                    try (PreparedStatement hist = conn.prepareStatement("""
-                            INSERT INTO shop_volume_history (item_id, category, volume, avg_price, cycle_timestamp)
-                            VALUES (?, ?, ?, ?, ?)
-                            """)) {
+                    // Record cycle volume history for Phase 4 Stock System
+                    if (oldState.cycleVolume() > 0) {
                         hist.setString(1, def.id());
                         hist.setString(2, def.category().name());
                         hist.setLong(3, oldState.cycleVolume());
                         hist.setLong(4, oldState.effectivePrice(config.specialtyMultiplier));
                         hist.setLong(5, now);
-                        hist.executeUpdate();
+                        hist.addBatch();
+                        hasHistoryBatch = true;
                     }
-                }
 
-                // Mean reversion + value-based volume supply pressure + random market fluctuation
-                double reverted = oldState.currentPrice() * 0.70 + def.basePrice() * 0.30;
-                double goldSoldAtBase = (double) oldState.cycleVolume() * def.basePrice();
-                double pressureDrop = Math.min(maxDrop, (goldSoldAtBase / capGold) * maxDrop);
-                double volumeFactor = 1.0 - pressureDrop;
-                double noise = 1.0 + ((random.nextDouble() * 2.0) - 1.0) * config.maxRandomFluctuation;
-                long rawNext = Math.round(reverted * volumeFactor * noise);
-                long nextPrice = Math.max(def.minPrice(), Math.min(def.maxPrice(), rawNext));
+                    // Mean reversion + value-based volume supply pressure + random market fluctuation
+                    double reverted = oldState.currentPrice() * 0.70 + def.basePrice() * 0.30;
+                    double goldSoldAtBase = (double) oldState.cycleVolume() * def.basePrice();
+                    double pressureDrop = Math.min(maxDrop, (goldSoldAtBase / capGold) * maxDrop);
+                    double volumeFactor = 1.0 - pressureDrop;
+                    double noise = 1.0 + ((random.nextDouble() * 2.0) - 1.0) * config.maxRandomFluctuation;
+                    long rawNext = Math.round(reverted * volumeFactor * noise);
+                    long nextPrice = Math.max(def.minPrice(), Math.min(def.maxPrice(), rawNext));
 
-                boolean isSpec = specialtyIds.contains(def.id());
-                MarketPriceState nextState = new MarketPriceState(nextPrice, oldState.currentPrice(), 0L, isSpec);
-                nextMap.put(def.id(), nextState);
+                    boolean isSpec = specialtySet.contains(def.id());
+                    MarketPriceState nextState = new MarketPriceState(nextPrice, oldState.currentPrice(), 0L, isSpec);
+                    nextMap.put(def.id(), nextState);
 
-                try (PreparedStatement upd = conn.prepareStatement("""
-                        UPDATE shop_market_state
-                        SET current_price = ?, previous_price = ?, cycle_volume = 0, is_specialty = ?, updated_at = ?
-                        WHERE item_id = ?
-                        """)) {
                     upd.setLong(1, nextState.currentPrice());
                     upd.setLong(2, nextState.previousPrice());
                     upd.setInt(3, isSpec ? 1 : 0);
                     upd.setLong(4, now);
                     upd.setString(5, def.id());
-                    upd.executeUpdate();
+                    upd.addBatch();
                 }
+                if (hasHistoryBatch) {
+                    hist.executeBatch();
+                }
+                upd.executeBatch();
             }
             return nextMap;
         });

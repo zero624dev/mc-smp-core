@@ -424,6 +424,18 @@ public class DatabaseManager implements AutoCloseable {
                 );
                 """);
 
+            // Aggregated offline guild activity bonus notifications (delivered cleanly on join)
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS guild_offline_bonuses (
+                    uuid TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    total_gold INTEGER NOT NULL DEFAULT 0,
+                    bonus_count INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (uuid, source)
+                );
+                """);
+
             // Gathering challenge return points (crash/disconnect safe restoration)
             stmt.execute("""
                 CREATE TABLE IF NOT EXISTS challenge_return_points (

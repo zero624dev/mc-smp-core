@@ -76,8 +76,9 @@ public class StockService {
     private final AtomicLong marketVersion = new AtomicLong(0);
 
     private long ticksUntilNextCycle;
-    private long dividendCheckTicks = 0L;
+    private long dividendCheckTicks = 137L;
     private long cycleCounter = 0L;
+    private volatile String lastPaidDividendDate = null;
 
     public StockService(DatabaseManager db, EconomyService economy, SmpConfig config) {
         this.db = db;
@@ -314,106 +315,101 @@ public class StockService {
                 }
             }
 
-            for (StockDef def : catalog) {
-                StockState old = states.getOrDefault(def.symbol(), new StockState(def.basePrice(), def.basePrice(), ""));
-                long sectorVol = volumeByCat.getOrDefault(def.linkedCategory(), 0L);
-                double vEff = def.volatility() * (1.0 + Math.min(0.35, sectorVol * 0.00012));
+            try (PreparedStatement upd = conn.prepareStatement("""
+                    UPDATE stocks
+                    SET current_price = ?, previous_price = ?, last_news = ?, updated_at = ?
+                    WHERE symbol = ?
+                    """)) {
+                for (StockDef def : catalog) {
+                    StockState old = states.getOrDefault(def.symbol(), new StockState(def.basePrice(), def.basePrice(), ""));
+                    long sectorVol = volumeByCat.getOrDefault(def.linkedCategory(), 0L);
+                    double vEff = def.volatility() * (1.0 + Math.min(0.35, sectorVol * 0.00012));
 
-                // Deadzone + fixed low-cap mean pull (shared as m * muPull across base and derivatives)
-                double x = Math.log((double) def.basePrice() / Math.max(1L, old.currentPrice()));
-                double muPull = 0.0;
-                if (Math.abs(x) > DEADZONE_LOG) {
-                    muPull = Math.clamp(MEAN_PULL_COEFF * Math.signum(x) * (Math.abs(x) - DEADZONE_LOG),
-                            -MEAN_PULL_CAP, MEAN_PULL_CAP);
-                }
+                    // Deadzone + fixed low-cap mean pull (shared as m * muPull across base and derivatives)
+                    double x = Math.log((double) def.basePrice() / Math.max(1L, old.currentPrice()));
+                    double muPull = 0.0;
+                    if (Math.abs(x) > DEADZONE_LOG) {
+                        muPull = Math.clamp(MEAN_PULL_COEFF * Math.signum(x) * (Math.abs(x) - DEADZONE_LOG),
+                                -MEAN_PULL_CAP, MEAN_PULL_CAP);
+                    }
 
-                // Symmetric noise or dedicated news shock (pure vEff-proportional, guaranteed direction match)
-                boolean isNewsStock = (newsTarget != null && def.symbol().equals(newsTarget.symbol()));
-                double z;
-                double newsL = 0.0;
-                double newsH = 0.0;
-                String news;
-                if (isNewsStock) {
-                    newsL = 1.0 * vEff;
-                    newsH = 1.8 * vEff;
-                    double dir = bullishNews ? 1.0 : -1.0;
-                    z = dir * (newsL + (newsH - newsL) * random.nextDouble());
-                    news = headline;
-                } else {
-                    z = vEff * (random.nextDouble() - random.nextDouble());
-                    news = (sectorVol > 500)
-                            ? "상점 거래량 급증(" + sectorVol + "건)으로 변동성 확대"
-                            : "보합권 등락 지속";
-                }
+                    // Symmetric noise or dedicated news shock (pure vEff-proportional, guaranteed direction match)
+                    boolean isNewsStock = (newsTarget != null && def.symbol().equals(newsTarget.symbol()));
+                    double z;
+                    double newsL = 0.0;
+                    double newsH = 0.0;
+                    String news;
+                    if (isNewsStock) {
+                        newsL = 1.0 * vEff;
+                        newsH = 1.8 * vEff;
+                        double dir = bullishNews ? 1.0 : -1.0;
+                        z = dir * (newsL + (newsH - newsL) * random.nextDouble());
+                        news = headline;
+                    } else {
+                        z = vEff * (random.nextDouble() - random.nextDouble());
+                        news = (sectorVol > 500)
+                                ? "상점 거래량 급증(" + sectorVol + "건)으로 변동성 확대"
+                                : "보합권 등락 지속";
+                    }
 
-                double baseConvexity = isNewsStock ? convexityNews(newsL, newsH) : convexityNormal(vEff);
-                double baseLogMove = Math.clamp(z - baseConvexity + muPull, -0.25, 0.25);
-                long nextPrice = Math.max(1L, Math.round(old.currentPrice() * Math.exp(baseLogMove)));
-                double basePctRatio = Math.exp(baseLogMove) - 1.0;
+                    double baseConvexity = isNewsStock ? convexityNews(newsL, newsH) : convexityNormal(vEff);
+                    double baseLogMove = Math.clamp(z - baseConvexity + muPull, -0.25, 0.25);
+                    long nextPrice = Math.max(1L, Math.round(old.currentPrice() * Math.exp(baseLogMove)));
+                    double basePctRatio = Math.exp(baseLogMove) - 1.0;
 
-                SplitOutcome baseSplit = applySplitOrMerge(
-                        conn, def.symbol(), def.name(), def.basePrice(), nextPrice, old.currentPrice(),
-                        splitBroadcasts, personalRefundNotices, splitEvents
-                );
-                if (baseSplit.finalPrice() != nextPrice || baseSplit.adjustedPreviousPrice() != old.currentPrice()) {
-                    hadSplits = true;
-                }
-                StockState next = new StockState(baseSplit.finalPrice(), baseSplit.adjustedPreviousPrice(), news);
-                nextStates.put(def.symbol(), next);
+                    SplitOutcome baseSplit = applySplitOrMerge(
+                            conn, def.symbol(), def.name(), def.basePrice(), nextPrice, old.currentPrice(),
+                            splitBroadcasts, personalRefundNotices, splitEvents
+                    );
+                    if (baseSplit.finalPrice() != nextPrice || baseSplit.adjustedPreviousPrice() != old.currentPrice()) {
+                        hadSplits = true;
+                    }
+                    StockState next = new StockState(baseSplit.finalPrice(), baseSplit.adjustedPreviousPrice(), news);
+                    nextStates.put(def.symbol(), next);
 
-                try (PreparedStatement upd = conn.prepareStatement("""
-                        UPDATE stocks
-                        SET current_price = ?, previous_price = ?, last_news = ?, updated_at = ?
-                        WHERE symbol = ?
-                        """)) {
                     upd.setLong(1, next.currentPrice());
                     upd.setLong(2, next.previousPrice());
                     upd.setString(3, next.lastNews());
                     upd.setLong(4, now);
                     upd.setString(5, def.symbol());
-                    upd.executeUpdate();
-                }
+                    upd.addBatch();
 
-                // Derivative products (_INV1, _LEV2, _INV2) with exact martingale convexity + 2x carry cost
-                for (StockProductMode mode : StockProductMode.values()) {
-                    if (mode == StockProductMode.NORMAL) continue;
-                    String derivSym = mode.symbolFor(def.symbol());
-                    String derivName = def.name() + " " + mode.label();
-                    StockState oldDeriv = states.getOrDefault(derivSym, new StockState(def.basePrice(), def.basePrice(), ""));
-                    double m = mode.multiplier();
-                    double c = isNewsStock ? convexityNews(Math.abs(m) * newsL, Math.abs(m) * newsH)
-                            : convexityNormal(Math.abs(m) * vEff);
-                    double fCarry = (Math.abs(m) > 1.0) ? DERIV_CARRY_COST : 0.0;
-                    double derivLogMove = Math.clamp(m * z - c + m * muPull - fCarry, -0.45, 0.45);
-                    long rawDerivPrice = Math.max(1L, Math.round(oldDeriv.currentPrice() * Math.exp(derivLogMove)));
+                    // Derivative products (_INV1, _LEV2, _INV2) with exact martingale convexity + 2x carry cost
+                    for (StockProductMode mode : StockProductMode.values()) {
+                        if (mode == StockProductMode.NORMAL) continue;
+                        String derivSym = mode.symbolFor(def.symbol());
+                        String derivName = def.name() + " " + mode.label();
+                        StockState oldDeriv = states.getOrDefault(derivSym, new StockState(def.basePrice(), def.basePrice(), ""));
+                        double m = mode.multiplier();
+                        double c = isNewsStock ? convexityNews(Math.abs(m) * newsL, Math.abs(m) * newsH)
+                                : convexityNormal(Math.abs(m) * vEff);
+                        double fCarry = (Math.abs(m) > 1.0) ? DERIV_CARRY_COST : 0.0;
+                        double derivLogMove = Math.clamp(m * z - c + m * muPull - fCarry, -0.45, 0.45);
+                        long rawDerivPrice = Math.max(1L, Math.round(oldDeriv.currentPrice() * Math.exp(derivLogMove)));
 
-                    SplitOutcome derivSplit = applySplitOrMerge(
-                            conn, derivSym, derivName, def.basePrice(), rawDerivPrice, oldDeriv.currentPrice(),
-                            splitBroadcasts, personalRefundNotices, splitEvents
-                    );
-                    if (derivSplit.finalPrice() != rawDerivPrice || derivSplit.adjustedPreviousPrice() != oldDeriv.currentPrice()) {
-                        hadSplits = true;
-                    }
-                    double derivPctRatio = Math.exp(derivLogMove) - 1.0;
-                    String derivNews = String.format("기초종목 %+.1f%% → %+.1f%% 반영",
-                            basePctRatio * 100.0, derivPctRatio * 100.0);
+                        SplitOutcome derivSplit = applySplitOrMerge(
+                                conn, derivSym, derivName, def.basePrice(), rawDerivPrice, oldDeriv.currentPrice(),
+                                splitBroadcasts, personalRefundNotices, splitEvents
+                        );
+                        if (derivSplit.finalPrice() != rawDerivPrice || derivSplit.adjustedPreviousPrice() != oldDeriv.currentPrice()) {
+                            hadSplits = true;
+                        }
+                        double derivPctRatio = Math.exp(derivLogMove) - 1.0;
+                        String derivNews = String.format("기초종목 %+.1f%% → %+.1f%% 반영",
+                                basePctRatio * 100.0, derivPctRatio * 100.0);
 
-                    StockState nextDeriv = new StockState(derivSplit.finalPrice(), derivSplit.adjustedPreviousPrice(), derivNews);
-                    nextStates.put(derivSym, nextDeriv);
+                        StockState nextDeriv = new StockState(derivSplit.finalPrice(), derivSplit.adjustedPreviousPrice(), derivNews);
+                        nextStates.put(derivSym, nextDeriv);
 
-                    try (PreparedStatement updD = conn.prepareStatement("""
-                            UPDATE stocks
-                            SET current_price = ?, previous_price = ?, last_news = ?, updated_at = ?
-                            WHERE symbol = ?
-                            """)) {
-                        updD.setLong(1, nextDeriv.currentPrice());
-                        updD.setLong(2, nextDeriv.previousPrice());
-                        updD.setString(3, nextDeriv.lastNews());
-                        updD.setLong(4, now);
-                        updD.setString(5, derivSym);
-                        updD.executeUpdate();
+                        upd.setLong(1, nextDeriv.currentPrice());
+                        upd.setLong(2, nextDeriv.previousPrice());
+                        upd.setString(3, nextDeriv.lastNews());
+                        upd.setLong(4, now);
+                        upd.setString(5, derivSym);
+                        upd.addBatch();
                     }
                 }
+                upd.executeBatch();
             }
             return new RefreshOutcome(nextStates, splitBroadcasts, personalRefundNotices, splitEvents, hadSplits);
         });
@@ -471,6 +467,9 @@ public class StockService {
         double rate = Math.max(0.0, config.stockDailyDividendRate);
         if (rate <= 0.0) return 0;
         String today = LocalDate.now(SEOUL_ZONE).toString();
+        if (today.equals(lastPaidDividendDate)) {
+            return 0;
+        }
         long cap = Math.max(0L, config.stockDailyDividendCap);
 
         List<DividendPayout> payouts = db.executeInTransaction(conn -> {
@@ -483,6 +482,7 @@ public class StockService {
                 }
             }
             if (today.equals(lastDate)) {
+                db.runAfterCommit(() -> lastPaidDividendDate = today);
                 return List.<DividendPayout>of();
             }
 
@@ -548,6 +548,7 @@ public class StockService {
                 upd.setString(2, today);
                 upd.executeUpdate();
             }
+            db.runAfterCommit(() -> lastPaidDividendDate = today);
             return paidList;
         });
 

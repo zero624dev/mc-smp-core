@@ -69,9 +69,13 @@ public final class SpecialItems {
      */
     public static boolean isProtectedSpecialItem(ItemStack stack) {
         if (stack.isEmpty()) return false;
-        if (!getItemType(stack).isEmpty()) return true;
-        if (CropGrade.fromStack(stack) != CropGrade.NORMAL) return true;
-        return EnchantSecurityHelper.isAnySpecialBook(stack);
+        CustomData data = stack.get(DataComponents.CUSTOM_DATA);
+        if (data == null || data.isEmpty()) return false;
+        CompoundTag tag = data.copyTag();
+        if (!tag.getStringOr(ITEM_TYPE_KEY, "").isEmpty()) return true;
+        String grade = tag.getStringOr(CropGrade.NBT_KEY, "");
+        if (CropGrade.SPECIAL.id().equals(grade) || CropGrade.GOLDEN.id().equals(grade)) return true;
+        return stack.is(Items.BOOK) && !tag.getStringOr(EnchantSecurityHelper.SPECIAL_BOOK_TAG, "").isEmpty();
     }
 
     public static long getCheckAmount(ItemStack stack) {

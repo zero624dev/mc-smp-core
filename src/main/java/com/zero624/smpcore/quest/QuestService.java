@@ -153,10 +153,50 @@ public class QuestService {
         lastXpTotals.remove(uuid);
     }
 
+    private record DirtySlotEntry(UUID uuid, PlayerQuestSlot slot) {}
+
+    private static final String UPSERT_SLOT_SQL = """
+            INSERT INTO player_quests
+            (uuid, slot_type, slot_index, quest_id, progress, target, reward_gold, reward_xp, claimed, expires_at, rerolled)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(uuid, slot_type, slot_index) DO UPDATE SET
+                quest_id = excluded.quest_id,
+                progress = excluded.progress,
+                target = excluded.target,
+                reward_gold = excluded.reward_gold,
+                reward_xp = excluded.reward_xp,
+                claimed = excluded.claimed,
+                expires_at = excluded.expires_at,
+                rerolled = excluded.rerolled
+            """;
+
     public void flushAll() {
-        for (UUID uuid : new ArrayList<>(cache.keySet())) {
-            flushPlayer(uuid);
+        List<DirtySlotEntry> dirtyEntries = new ArrayList<>();
+        for (Map.Entry<UUID, Map<String, PlayerQuestSlot>> entry : cache.entrySet()) {
+            UUID uuid = entry.getKey();
+            for (PlayerQuestSlot s : entry.getValue().values()) {
+                if (s.dirty) {
+                    dirtyEntries.add(new DirtySlotEntry(uuid, s));
+                }
+            }
         }
+        if (dirtyEntries.isEmpty()) return;
+
+        db.executeInTransaction(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(UPSERT_SLOT_SQL)) {
+                for (DirtySlotEntry d : dirtyEntries) {
+                    bindSlotParams(ps, d.uuid(), d.slot());
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            db.runAfterCommit(() -> {
+                for (DirtySlotEntry d : dirtyEntries) {
+                    d.slot().dirty = false;
+                }
+            });
+            return null;
+        });
     }
 
     public void flushPlayer(UUID uuid) {
@@ -168,10 +208,18 @@ public class QuestService {
         }
         if (dirtySlots.isEmpty()) return;
         db.executeInTransaction(conn -> {
-            for (PlayerQuestSlot s : dirtySlots) {
-                upsertSlotInTx(conn, uuid, s);
-                s.dirty = false;
+            try (PreparedStatement ps = conn.prepareStatement(UPSERT_SLOT_SQL)) {
+                for (PlayerQuestSlot s : dirtySlots) {
+                    bindSlotParams(ps, uuid, s);
+                    ps.addBatch();
+                }
+                ps.executeBatch();
             }
+            db.runAfterCommit(() -> {
+                for (PlayerQuestSlot s : dirtySlots) {
+                    s.dirty = false;
+                }
+            });
             return null;
         });
     }
@@ -291,32 +339,23 @@ public class QuestService {
         }
     }
 
+    private static void bindSlotParams(PreparedStatement ps, UUID uuid, PlayerQuestSlot s) throws SQLException {
+        ps.setString(1, uuid.toString());
+        ps.setString(2, s.slotType.name());
+        ps.setInt(3, s.slotIndex);
+        ps.setString(4, s.def.id());
+        ps.setLong(5, s.progress);
+        ps.setLong(6, s.target);
+        ps.setLong(7, s.rewardGold);
+        ps.setInt(8, s.rewardXp);
+        ps.setInt(9, s.claimed ? 1 : 0);
+        ps.setLong(10, s.expiresAt);
+        ps.setInt(11, s.rerolled ? 1 : 0);
+    }
+
     private void upsertSlotInTx(Connection conn, UUID uuid, PlayerQuestSlot s) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("""
-                INSERT INTO player_quests
-                (uuid, slot_type, slot_index, quest_id, progress, target, reward_gold, reward_xp, claimed, expires_at, rerolled)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(uuid, slot_type, slot_index) DO UPDATE SET
-                    quest_id = excluded.quest_id,
-                    progress = excluded.progress,
-                    target = excluded.target,
-                    reward_gold = excluded.reward_gold,
-                    reward_xp = excluded.reward_xp,
-                    claimed = excluded.claimed,
-                    expires_at = excluded.expires_at,
-                    rerolled = excluded.rerolled
-                """)) {
-            ps.setString(1, uuid.toString());
-            ps.setString(2, s.slotType.name());
-            ps.setInt(3, s.slotIndex);
-            ps.setString(4, s.def.id());
-            ps.setLong(5, s.progress);
-            ps.setLong(6, s.target);
-            ps.setLong(7, s.rewardGold);
-            ps.setInt(8, s.rewardXp);
-            ps.setInt(9, s.claimed ? 1 : 0);
-            ps.setLong(10, s.expiresAt);
-            ps.setInt(11, s.rerolled ? 1 : 0);
+        try (PreparedStatement ps = conn.prepareStatement(UPSERT_SLOT_SQL)) {
+            bindSlotParams(ps, uuid, s);
             ps.executeUpdate();
         }
     }
@@ -639,8 +678,8 @@ public class QuestService {
 
     public void tick(MinecraftServer server) {
         tickCounter++;
-        // Check XP quests every 20 ticks
-        if (tickCounter % 20 == 0) {
+        // Check XP quests every 20 ticks (staggered offset 7)
+        if (tickCounter % 20 == 7) {
             for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
                 if (sp.isCreative() || sp.isSpectator() || !sp.isAlive()) continue;
                 int curXp = XpHelper.getTotalXpPoints(sp);
@@ -650,8 +689,8 @@ public class QuestService {
                 }
             }
         }
-        // Flush dirty quest progress to SQLite every 5 seconds
-        if (tickCounter % 100 == 0) {
+        // Flush dirty quest progress to SQLite every 5 seconds in a single batched transaction (staggered offset 17)
+        if (tickCounter % 100 == 17) {
             flushAll();
         }
     }

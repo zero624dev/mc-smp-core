@@ -193,7 +193,7 @@ public final class EnchantSecurityHelper {
     }
 
     public static void tick(MinecraftServer server) {
-        if (server.getTickCount() % 20 != 0) {
+        if (server.getTickCount() % 20 != 3) {
             return;
         }
         boolean stripEnabled = SmpCoreMod.getConfig() != null && SmpCoreMod.getConfig().stripUnapprovedWorldEnchants;

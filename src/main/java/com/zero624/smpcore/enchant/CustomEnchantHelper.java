@@ -12,7 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class CustomEnchantHelper {
-    private static final String ROOT_TAG = "smpcore_enchants";
+    public static final String ROOT_TAG = "smpcore_enchants";
     private static final String LORE_PREFIX = "✦ ";
 
     private CustomEnchantHelper() {}

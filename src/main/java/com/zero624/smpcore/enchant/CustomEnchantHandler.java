@@ -86,70 +86,75 @@ public final class CustomEnchantHandler {
             }
 
             ItemStack tool = serverPlayer.getMainHandItem();
+            if (tool.isEmpty()) {
+                return true;
+            }
+            Block brokenBlock = state.getBlock();
 
-            // 1. AUTO_SMELT on ores & raw ore blocks (respects toggle, Fortune on ores, Silk Touch & triggers 3x3 AREA_MINING too)
-            if (CustomEnchantHelper.hasEnchant(tool, CustomEnchantType.AUTO_SMELT)
+            // 1. AUTO_SMELT on ores & raw ore blocks (check block eligibility BEFORE reading NBT custom_data)
+            Item smeltedOre = SMELT_MAP.get(brokenBlock);
+            Item smeltedRawBlock = smeltedOre == null ? RAW_BLOCK_SMELT_MAP.get(brokenBlock) : null;
+            Item smelted = smeltedOre != null ? smeltedOre : smeltedRawBlock;
+            if (smelted != null
+                    && tool.isCorrectToolForDrops(state)
+                    && CustomEnchantHelper.hasEnchant(tool, CustomEnchantType.AUTO_SMELT)
                     && CustomEnchantToggleService.isEnabled(serverPlayer.getUUID(), CustomEnchantType.AUTO_SMELT)) {
-                Item smeltedOre = SMELT_MAP.get(state.getBlock());
-                Item smeltedRawBlock = smeltedOre == null ? RAW_BLOCK_SMELT_MAP.get(state.getBlock()) : null;
-                Item smelted = smeltedOre != null ? smeltedOre : smeltedRawBlock;
-                if (smelted != null && tool.isCorrectToolForDrops(state)) {
-                    var enchRegistry = serverLevel.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
-                    int silkTouch = enchRegistry.get(Enchantments.SILK_TOUCH)
-                            .map(h -> EnchantmentHelper.getItemEnchantmentLevel(h, tool))
-                            .orElse(0);
-                    int fortune = enchRegistry.get(Enchantments.FORTUNE)
-                            .map(h -> EnchantmentHelper.getItemEnchantmentLevel(h, tool))
-                            .orElse(0);
-                    if (silkTouch > 0 && (serverPlayer.isShiftKeyDown() || fortune == 0)) {
-                        return true; // Silk Touch-only tools keep Silk Touch; Silk+Fortune triggers Silk Touch while sneaking
-                    }
-
-                    int dropCount;
-                    if (smeltedRawBlock != null) {
-                        // Raw ore blocks convert 1:1 into metal blocks without Fortune to prevent craft/place duplication
-                        dropCount = 1;
-                    } else {
-                        boolean isCopper = state.is(Blocks.COPPER_ORE) || state.is(Blocks.DEEPSLATE_COPPER_ORE);
-                        int baseCount = isCopper ? (2 + RANDOM.nextInt(4)) : 1; // copper: 2~5, iron/gold: 1
-                        int multiplier = 1;
-                        if (fortune > 0) {
-                            // Vanilla ore Fortune formula: uniform in [0, fortune + 1], clamped to >= 1
-                            multiplier = Math.max(1, RANDOM.nextInt(fortune + 2));
-                        }
-                        dropCount = baseCount * multiplier;
-                    }
-
-                    serverLevel.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
-                    while (dropCount > 0) {
-                        int stackSize = Math.min(64, dropCount);
-                        dropCount -= stackSize;
-                        ItemEntity entity = new ItemEntity(
-                                serverLevel,
-                                pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
-                                new ItemStack(smelted, stackSize)
-                        );
-                        serverLevel.addFreshEntity(entity);
-                    }
-                    tool.hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
-
-                    if (SmpCoreMod.getQuests() != null) {
-                        SmpCoreMod.getQuests().onAutoSmeltOreBroken(serverLevel, pos, serverPlayer, state);
-                    }
-                    if (SmpCoreMod.getServerGoals() != null) {
-                        SmpCoreMod.getServerGoals().onPlayerAutoSmeltMine(serverLevel, pos, serverPlayer, state);
-                    }
-
-                    // Because BEFORE returns false (skipping AFTER), trigger 3x3 AREA_MINING here if applicable
-                    tryAreaMine(serverLevel, serverPlayer, pos, tool);
-                    return false;
+                var enchRegistry = serverLevel.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+                int silkTouch = enchRegistry.get(Enchantments.SILK_TOUCH)
+                        .map(h -> EnchantmentHelper.getItemEnchantmentLevel(h, tool))
+                        .orElse(0);
+                int fortune = enchRegistry.get(Enchantments.FORTUNE)
+                        .map(h -> EnchantmentHelper.getItemEnchantmentLevel(h, tool))
+                        .orElse(0);
+                if (silkTouch > 0 && (serverPlayer.isShiftKeyDown() || fortune == 0)) {
+                    return true; // Silk Touch-only tools keep Silk Touch; Silk+Fortune triggers Silk Touch while sneaking
                 }
+
+                int dropCount;
+                if (smeltedRawBlock != null) {
+                    // Raw ore blocks convert 1:1 into metal blocks without Fortune to prevent craft/place duplication
+                    dropCount = 1;
+                } else {
+                    boolean isCopper = state.is(Blocks.COPPER_ORE) || state.is(Blocks.DEEPSLATE_COPPER_ORE);
+                    int baseCount = isCopper ? (2 + RANDOM.nextInt(4)) : 1; // copper: 2~5, iron/gold: 1
+                    int multiplier = 1;
+                    if (fortune > 0) {
+                        // Vanilla ore Fortune formula: uniform in [0, fortune + 1], clamped to >= 1
+                        multiplier = Math.max(1, RANDOM.nextInt(fortune + 2));
+                    }
+                    dropCount = baseCount * multiplier;
+                }
+
+                serverLevel.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+                while (dropCount > 0) {
+                    int stackSize = Math.min(64, dropCount);
+                    dropCount -= stackSize;
+                    ItemEntity entity = new ItemEntity(
+                            serverLevel,
+                            pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
+                            new ItemStack(smelted, stackSize)
+                    );
+                    serverLevel.addFreshEntity(entity);
+                }
+                tool.hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
+
+                if (SmpCoreMod.getQuests() != null) {
+                    SmpCoreMod.getQuests().onAutoSmeltOreBroken(serverLevel, pos, serverPlayer, state);
+                }
+                if (SmpCoreMod.getServerGoals() != null) {
+                    SmpCoreMod.getServerGoals().onPlayerAutoSmeltMine(serverLevel, pos, serverPlayer, state);
+                }
+
+                // Because BEFORE returns false (skipping AFTER), trigger 3x3 AREA_MINING here if applicable
+                tryAreaMine(serverLevel, serverPlayer, pos, tool);
+                return false;
             }
 
-            // 2. AUTO_REPLANT on CropBlock, NetherWartBlock, and CocoaBlock (protects immature crops)
-            if (CustomEnchantHelper.hasEnchant(tool, CustomEnchantType.AUTO_REPLANT)
+            // 2. AUTO_REPLANT on CropBlock, NetherWartBlock, and CocoaBlock (check block type BEFORE reading NBT custom_data)
+            if ((brokenBlock instanceof CropBlock || brokenBlock instanceof NetherWartBlock || brokenBlock instanceof CocoaBlock)
+                    && CustomEnchantHelper.hasEnchant(tool, CustomEnchantType.AUTO_REPLANT)
                     && CustomEnchantToggleService.isEnabled(serverPlayer.getUUID(), CustomEnchantType.AUTO_REPLANT)) {
-                if (state.getBlock() instanceof CropBlock crop) {
+                if (brokenBlock instanceof CropBlock crop) {
                     if (!crop.isMaxAge(state)) {
                         return false;
                     }
@@ -160,7 +165,7 @@ public final class CustomEnchantHandler {
                     tool.hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
                     return false;
                 }
-                if (state.getBlock() instanceof NetherWartBlock) {
+                if (brokenBlock instanceof NetherWartBlock) {
                     if (state.getValue(NetherWartBlock.AGE) < 3) {
                         return false;
                     }
@@ -171,7 +176,7 @@ public final class CustomEnchantHandler {
                     tool.hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
                     return false;
                 }
-                if (state.getBlock() instanceof CocoaBlock) {
+                if (brokenBlock instanceof CocoaBlock) {
                     if (state.getValue(CocoaBlock.AGE) < 2) {
                         return false;
                     }

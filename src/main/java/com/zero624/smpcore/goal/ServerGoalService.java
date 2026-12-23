@@ -74,14 +74,42 @@ public class ServerGoalService {
 
     private record DimPos(String dim, BlockPos pos) {}
 
+    private static final class ContributorRecord {
+        final UUID uuid;
+        String name;
+        long amount;
+        long updatedAt;
+
+        ContributorRecord(UUID uuid, String name, long amount, long updatedAt) {
+            this.uuid = uuid;
+            this.name = name;
+            this.amount = amount;
+            this.updatedAt = updatedAt;
+        }
+    }
+
+    private static final class PendingContribution {
+        String name;
+        long delta;
+        long updatedAt;
+
+        PendingContribution(String name, long delta, long updatedAt) {
+            this.name = name;
+            this.delta = delta;
+            this.updatedAt = updatedAt;
+        }
+    }
+
     private final Set<UUID> mutedPlayers = ConcurrentHashMap.newKeySet();
     private final Map<UUID, Integer> lastXpTotals = new HashMap<>();
     private final Set<DimPos> recentlyPlacedBlocks = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, ContributorRecord> contributionsCache = new HashMap<>();
+    private final Map<UUID, PendingContribution> pendingContributions = new HashMap<>();
     private final AtomicLong stateVersion = new AtomicLong(0);
     private ServerBossEvent bossBar;
     private long tickCounter = 0L;
-    private long lastDbFlushMs = 0L;
     private boolean dirty = false;
+    private boolean bossBarDirty = false;
 
     public ServerGoalService(DatabaseManager db, EconomyService economy, DynamicShopService shop, SmpConfig config) {
         this.db = db;
@@ -141,12 +169,16 @@ public class ServerGoalService {
 
     public void loadOrInit() {
         loadMutedPlayers();
+        contributionsCache.clear();
+        pendingContributions.clear();
         db.executeInTransaction(conn -> {
+            boolean found = false;
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT goal_seq, goal_id, target_amount, current_amount, phase, next_change_at, active_buff_type, buff_expires_at " +
                             "FROM server_goal_state WHERE id = 1");
                  ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
+                    found = true;
                     this.goalSeq = rs.getLong("goal_seq");
                     ServerGoalType loaded = ServerGoalType.byId(rs.getString("goal_id"));
                     this.currentGoal = loaded != null ? loaded : ServerGoalType.GOLD_MONUMENT;
@@ -160,8 +192,27 @@ public class ServerGoalService {
                         this.activeBuff = null;
                         this.buffExpiresAt = 0L;
                     }
-                    return null;
                 }
+            }
+            if (found) {
+                try (PreparedStatement cps = conn.prepareStatement("""
+                        SELECT uuid, name, amount, updated_at FROM server_goal_contributions
+                        WHERE goal_seq = ? AND amount > 0
+                        """)) {
+                    cps.setLong(1, this.goalSeq);
+                    try (ResultSet crs = cps.executeQuery()) {
+                        while (crs.next()) {
+                            UUID uid = UUID.fromString(crs.getString("uuid"));
+                            contributionsCache.put(uid, new ContributorRecord(
+                                    uid,
+                                    crs.getString("name"),
+                                    crs.getLong("amount"),
+                                    crs.getLong("updated_at")
+                            ));
+                        }
+                    }
+                }
+                return null;
             }
             // Initial fresh start: pick a random goal immediately
             ServerGoalType first = pickNextGoal(null);
@@ -177,6 +228,7 @@ public class ServerGoalService {
             return null;
         });
         updateBossBarText();
+        bossBarDirty = false;
         SmpCoreMod.LOGGER.info("Server Goal initialized: phase={}, goal={}, {}/{}",
                 phase, currentGoal.id(), currentAmount, targetAmount);
     }
@@ -340,16 +392,21 @@ public class ServerGoalService {
             startNewGoal(server, pickNextGoal(currentGoal));
         }
 
-        // Auto-hide Server Goal BossBar while a Stunt Challenge (PREP or ACTIVE) is running
-        if (tickCounter % 10 == 0 && phase == Phase.ACTIVE) {
-            boolean shouldShow = !isChallengeRunning();
-            if (bossBar.isVisible() != shouldShow) {
-                bossBar.setVisible(shouldShow);
+        // Auto-hide Server Goal BossBar while a Stunt Challenge (PREP or ACTIVE) is running & flush throttled BossBar text
+        if (tickCounter % 10 == 5 && phase == Phase.ACTIVE) {
+            if (bossBarDirty) {
+                updateBossBarText();
+                bossBarDirty = false;
+            } else {
+                boolean shouldShow = !isChallengeRunning();
+                if (bossBar.isVisible() != shouldShow) {
+                    bossBar.setVisible(shouldShow);
+                }
             }
         }
 
-        // Track XP activity every 20 ticks
-        if (phase == Phase.ACTIVE && currentGoal == ServerGoalType.ACT_XP && tickCounter % 20 == 0) {
+        // Track XP activity every 20 ticks (staggered offset 11)
+        if (phase == Phase.ACTIVE && currentGoal == ServerGoalType.ACT_XP && tickCounter % 20 == 11) {
             for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
                 if (sp.isCreative() || sp.isSpectator() || !sp.isAlive()) continue;
                 int curXp = XpHelper.getTotalXpPoints(sp);
@@ -361,8 +418,8 @@ public class ServerGoalService {
             }
         }
 
-        // Periodic DB flush if dirty
-        if (dirty && System.currentTimeMillis() - lastDbFlushMs >= 5000L) {
+        // Periodic batched DB flush every 5 seconds (staggered offset 43)
+        if (tickCounter % 100 == 43 && (dirty || !pendingContributions.isEmpty())) {
             flushState();
         }
     }
@@ -380,7 +437,7 @@ public class ServerGoalService {
                 "SERVER_GOAL_DONATE:" + currentGoal.id());
         if (!paid) return 0L;
 
-        addContribution(player, actual, player.level().getServer());
+        addContribution(player, actual, player.level().getServer(), true);
         return actual;
     }
 
@@ -401,7 +458,7 @@ public class ServerGoalService {
             remaining -= take;
         }
         if (submitted > 0L) {
-            addContribution(player, submitted, player.level().getServer());
+            addContribution(player, submitted, player.level().getServer(), true);
         }
         return submitted;
     }
@@ -411,42 +468,50 @@ public class ServerGoalService {
         long remaining = Math.max(0L, targetAmount - currentAmount);
         long actual = Math.min(delta, remaining);
         if (actual <= 0L) return;
-        addContribution(player, actual, server);
+        addContribution(player, actual, server, false);
     }
 
-    private void addContribution(ServerPlayer player, long delta, MinecraftServer server) {
+    private void addContribution(ServerPlayer player, long delta, MinecraftServer server, boolean flushImmediately) {
         currentAmount = Math.min(targetAmount, currentAmount + delta);
         dirty = true;
+        bossBarDirty = true;
         stateVersion.incrementAndGet();
 
         long now = Instant.now().getEpochSecond();
-        db.execute(conn -> {
-            try (PreparedStatement ps = conn.prepareStatement("""
-                    INSERT INTO server_goal_contributions (goal_seq, uuid, name, amount, updated_at)
-                    VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT(goal_seq, uuid) DO UPDATE SET
-                        name = excluded.name,
-                        amount = server_goal_contributions.amount + excluded.amount,
-                        updated_at = excluded.updated_at
-                    """)) {
-                ps.setLong(1, goalSeq);
-                ps.setString(2, player.getUUID().toString());
-                ps.setString(3, player.getName().getString());
-                ps.setLong(4, delta);
-                ps.setLong(5, now);
-                ps.executeUpdate();
-            }
-            return null;
-        });
+        UUID uid = player.getUUID();
+        String name = player.getName().getString();
+
+        ContributorRecord cached = contributionsCache.get(uid);
+        if (cached == null) {
+            contributionsCache.put(uid, new ContributorRecord(uid, name, delta, now));
+        } else {
+            cached.name = name;
+            cached.amount += delta;
+            cached.updatedAt = now;
+        }
+
+        PendingContribution pending = pendingContributions.get(uid);
+        if (pending == null) {
+            pendingContributions.put(uid, new PendingContribution(name, delta, now));
+        } else {
+            pending.name = name;
+            pending.delta += delta;
+            pending.updatedAt = now;
+        }
 
         if (SmpCoreMod.getQuests() != null) {
             SmpCoreMod.getQuests().onServerGoalContributed(player);
         }
 
-        updateBossBarText();
-
         if (currentAmount >= targetAmount) {
             completeGoal(server);
+            return;
+        }
+
+        if (flushImmediately) {
+            flushState();
+            updateBossBarText();
+            bossBarDirty = false;
         }
     }
 
@@ -474,10 +539,13 @@ public class ServerGoalService {
         this.activeBuff = chosenBuff;
         this.buffExpiresAt = now + (buffMinutes * 60L);
         this.dirty = false;
+        this.bossBarDirty = false;
         stateVersion.incrementAndGet();
 
-        // Persist state & pay out contributor rewards atomically (never let one balance overflow cancel everyone else's payout)
+        // Persist pending contributions, final state & pay out contributor rewards atomically
+        List<Map.Entry<UUID, PendingContribution>> toFlush = new ArrayList<>(pendingContributions.entrySet());
         db.executeInTransaction(conn -> {
+            persistPendingContributionsInTx(conn, this.goalSeq, toFlush);
             persistStateInTx(conn);
             for (int i = 0; i < topAll.size(); i++) {
                 ContributorEntry e = topAll.get(i);
@@ -492,6 +560,7 @@ public class ServerGoalService {
                     SmpCoreMod.LOGGER.error("Failed to deposit server goal reward (balance overflow) to {} ({})", e.name(), e.uuid(), ex);
                 }
             }
+            db.runAfterCommit(pendingContributions::clear);
             return null;
         });
 
@@ -543,13 +612,20 @@ public class ServerGoalService {
 
     public void startNewGoal(MinecraftServer server, ServerGoalType next) {
         if (next == null) next = pickNextGoal(currentGoal);
+        // Flush any remaining contributions from the previous goal before incrementing goalSeq
+        if (!pendingContributions.isEmpty()) {
+            flushState();
+        }
         this.goalSeq++;
         this.currentGoal = next;
         this.targetAmount = next.target();
         this.currentAmount = 0L;
         this.phase = Phase.ACTIVE;
         this.nextChangeAt = 0L;
-        this.dirty = false;
+        this.contributionsCache.clear();
+        this.pendingContributions.clear();
+        this.dirty = true;
+        this.bossBarDirty = false;
         stateVersion.incrementAndGet();
         flushState();
 
@@ -591,50 +667,73 @@ public class ServerGoalService {
     }
 
     public List<ContributorEntry> getTopContributors(int limit) {
-        return db.execute(conn -> {
-            List<ContributorEntry> list = new ArrayList<>();
-            try (PreparedStatement ps = conn.prepareStatement("""
-                    SELECT uuid, name, amount FROM server_goal_contributions
-                    WHERE goal_seq = ? AND amount > 0
-                    ORDER BY amount DESC, updated_at ASC
-                    LIMIT ?
-                    """)) {
-                ps.setLong(1, goalSeq);
-                ps.setInt(2, limit);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        list.add(new ContributorEntry(
-                                UUID.fromString(rs.getString("uuid")),
-                                rs.getString("name"),
-                                rs.getLong("amount")
-                        ));
-                    }
-                }
-            }
-            return list;
+        if (contributionsCache.isEmpty() || limit <= 0) {
+            return List.of();
+        }
+        List<ContributorRecord> sorted = new ArrayList<>(contributionsCache.values());
+        sorted.sort((a, b) -> {
+            int cmp = Long.compare(b.amount, a.amount);
+            return cmp != 0 ? cmp : Long.compare(a.updatedAt, b.updatedAt);
         });
+        int count = Math.min(limit, sorted.size());
+        List<ContributorEntry> list = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            ContributorRecord r = sorted.get(i);
+            if (r.amount > 0L) {
+                list.add(new ContributorEntry(r.uuid, r.name, r.amount));
+            }
+        }
+        return list;
     }
 
     public long getPlayerContribution(UUID uuid) {
-        return db.execute(conn -> {
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT amount FROM server_goal_contributions WHERE goal_seq = ? AND uuid = ?")) {
-                ps.setLong(1, goalSeq);
-                ps.setString(2, uuid.toString());
-                try (ResultSet rs = ps.executeQuery()) {
-                    return rs.next() ? rs.getLong("amount") : 0L;
-                }
-            }
-        });
+        ContributorRecord rec = contributionsCache.get(uuid);
+        return rec != null ? rec.amount : 0L;
     }
 
     public void flushState() {
+        if (!dirty && pendingContributions.isEmpty()) {
+            return;
+        }
+        List<Map.Entry<UUID, PendingContribution>> toFlush = new ArrayList<>(pendingContributions.entrySet());
+        long seq = this.goalSeq;
         db.executeInTransaction(conn -> {
+            persistPendingContributionsInTx(conn, seq, toFlush);
             persistStateInTx(conn);
+            db.runAfterCommit(() -> {
+                pendingContributions.clear();
+                dirty = false;
+            });
             return null;
         });
-        dirty = false;
-        lastDbFlushMs = System.currentTimeMillis();
+    }
+
+    private void persistPendingContributionsInTx(
+            java.sql.Connection conn,
+            long seq,
+            List<Map.Entry<UUID, PendingContribution>> entries
+    ) throws java.sql.SQLException {
+        if (entries.isEmpty()) return;
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO server_goal_contributions (goal_seq, uuid, name, amount, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(goal_seq, uuid) DO UPDATE SET
+                    name = excluded.name,
+                    amount = server_goal_contributions.amount + excluded.amount,
+                    updated_at = excluded.updated_at
+                """)) {
+            for (Map.Entry<UUID, PendingContribution> entry : entries) {
+                PendingContribution p = entry.getValue();
+                if (p.delta <= 0L) continue;
+                ps.setLong(1, seq);
+                ps.setString(2, entry.getKey().toString());
+                ps.setString(3, p.name);
+                ps.setLong(4, p.delta);
+                ps.setLong(5, p.updatedAt);
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
     }
 
     private void persistStateInTx(java.sql.Connection conn) throws java.sql.SQLException {

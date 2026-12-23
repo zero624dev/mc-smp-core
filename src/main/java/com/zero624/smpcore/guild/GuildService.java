@@ -1170,8 +1170,8 @@ public class GuildService {
 
     public void tick(MinecraftServer server) {
         tickCounter++;
-        // Auto-save dirty guild chests every 3 seconds
-        if (tickCounter % 60 == 0) {
+        // Auto-save dirty guild chests every 3 seconds (staggered offset 29)
+        if (tickCounter % 60 == 29) {
             flushAllChests(server.registryAccess());
         }
     }
@@ -1202,8 +1202,9 @@ public class GuildService {
     }
 
     /**
-     * Awards an extra fraction of an activity's Gold profit to all OTHER ONLINE guildmates.
-     * Never deducts from the original earner.
+     * Awards an extra fraction of an activity's Gold profit to all OTHER guildmates (both online and offline).
+     * Never deducts from the original earner, and directly deposits without re-triggering activity hooks (no loops).
+     * Online members receive an immediate notice; offline members receive an aggregated summary upon next join.
      * For AUCTION sales, same-guild buyer/seller transactions are strictly excluded, and the total
      * payout pool across all guildmates is strictly capped below the combined AH listing+sale fee
      * so cross-guild wash trading is mathematically unprofitable.
@@ -1227,13 +1228,10 @@ public class GuildService {
             return;
         }
 
-        List<ServerPlayer> recipients = new ArrayList<>();
+        List<GuildMember> recipients = new ArrayList<>();
         for (GuildMember m : getMembers(gid)) {
             if (m.uuid().equals(earnerUuid)) continue;
-            ServerPlayer sp = server.getPlayerList().getPlayer(m.uuid());
-            if (sp != null && !sp.isRemoved()) {
-                recipients.add(sp);
-            }
+            recipients.add(m);
         }
         if (recipients.isEmpty()) return;
 
@@ -1270,16 +1268,44 @@ public class GuildService {
         if (perRecipient < 1L) return;
 
         String safeEarner = (earnerName != null && !earnerName.isEmpty()) ? earnerName : "길드원";
-        List<ServerPlayer> paidPlayers = new ArrayList<>(recipients.size());
+        List<ServerPlayer> paidOnlinePlayers = new ArrayList<>();
+        long now = Instant.now().getEpochSecond();
 
         db.executeInTransaction(conn -> {
-            for (ServerPlayer sp : recipients) {
+            List<UUID> paidOfflineUuids = new ArrayList<>();
+            for (GuildMember m : recipients) {
+                ServerPlayer sp = server.getPlayerList().getPlayer(m.uuid());
+                boolean isOnline = (sp != null && !sp.isRemoved());
                 try {
-                    economy.depositInTx(conn, sp.getUUID(), sp.getName().getString(), perRecipient,
+                    economy.depositInTx(conn, m.uuid(), isOnline ? sp.getName().getString() : null, perRecipient,
                             source.ledgerPrefix() + ":" + safeEarner);
-                    paidPlayers.add(sp);
+                    if (isOnline) {
+                        paidOnlinePlayers.add(sp);
+                    } else {
+                        paidOfflineUuids.add(m.uuid());
+                    }
                 } catch (ArithmeticException ex) {
-                    SmpCoreMod.LOGGER.warn("Skipped guild bonus deposit (balance overflow) for {}", sp.getName().getString());
+                    SmpCoreMod.LOGGER.warn("Skipped guild bonus deposit (balance overflow) for {}", m.name());
+                }
+            }
+
+            if (!paidOfflineUuids.isEmpty()) {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        INSERT INTO guild_offline_bonuses (uuid, source, total_gold, bonus_count, updated_at)
+                        VALUES (?, ?, ?, 1, ?)
+                        ON CONFLICT(uuid, source) DO UPDATE SET
+                            total_gold = guild_offline_bonuses.total_gold + excluded.total_gold,
+                            bonus_count = guild_offline_bonuses.bonus_count + 1,
+                            updated_at = excluded.updated_at
+                        """)) {
+                    for (UUID offlineUid : paidOfflineUuids) {
+                        ps.setString(1, offlineUid.toString());
+                        ps.setString(2, source.name());
+                        ps.setLong(3, perRecipient);
+                        ps.setLong(4, now);
+                        ps.addBatch();
+                    }
+                    ps.executeBatch();
                 }
             }
             return null;
@@ -1294,7 +1320,7 @@ public class GuildService {
                         .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
                 .append(Component.literal(" 획득!").withStyle(ChatFormatting.GRAY));
 
-        for (ServerPlayer sp : paidPlayers) {
+        for (ServerPlayer sp : paidOnlinePlayers) {
             if (useOverlayOnly) {
                 sp.sendOverlayMessage(notice);
             } else {
@@ -1302,6 +1328,71 @@ public class GuildService {
                 SoundHelper.play(sp, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.35f, 1.45f);
             }
         }
+    }
+
+    private record OfflineBonusRow(String sourceName, long totalGold, int count) {}
+
+    /**
+     * Atomically consumes and delivers any aggregated offline guild activity bonuses to the joining player.
+     */
+    public void deliverOfflineBonusNotices(ServerPlayer player) {
+        if (player == null) return;
+        UUID uuid = player.getUUID();
+        List<OfflineBonusRow> rows = db.executeInTransaction(conn -> {
+            List<OfflineBonusRow> list = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    SELECT source, total_gold, bonus_count
+                    FROM guild_offline_bonuses
+                    WHERE uuid = ?
+                    ORDER BY total_gold DESC
+                    """)) {
+                ps.setString(1, uuid.toString());
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        long gold = rs.getLong("total_gold");
+                        int cnt = rs.getInt("bonus_count");
+                        if (gold > 0L) {
+                            list.add(new OfflineBonusRow(rs.getString("source"), gold, Math.max(1, cnt)));
+                        }
+                    }
+                }
+            }
+            if (!list.isEmpty()) {
+                try (PreparedStatement del = conn.prepareStatement("DELETE FROM guild_offline_bonuses WHERE uuid = ?")) {
+                    del.setString(1, uuid.toString());
+                    del.executeUpdate();
+                }
+            }
+            return list;
+        });
+
+        if (rows.isEmpty()) return;
+
+        long grandTotal = 0L;
+        int totalCount = 0;
+        StringBuilder breakdown = new StringBuilder();
+        for (OfflineBonusRow row : rows) {
+            grandTotal += row.totalGold();
+            totalCount += row.count();
+            String label = row.sourceName();
+            try {
+                label = BonusSource.valueOf(row.sourceName()).label();
+            } catch (IllegalArgumentException ignored) {}
+            if (!breakdown.isEmpty()) {
+                breakdown.append(" · ");
+            }
+            breakdown.append(label).append(" +").append(config.formatMoney(row.totalGold()))
+                    .append(" (").append(row.count()).append("건)");
+        }
+
+        player.sendSystemMessage(Component.literal("✦ [길드 보너스] ")
+                .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                .append(Component.literal("오프라인 동안 길드원 활동 보너스 총 ").withStyle(ChatFormatting.WHITE))
+                .append(Component.literal("+" + config.formatMoney(grandTotal)).withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
+                .append(Component.literal(" (" + totalCount + "건)이 계좌에 입금되었습니다!").withStyle(ChatFormatting.WHITE)));
+        player.sendSystemMessage(Component.literal("  내역: " + breakdown)
+                .withStyle(ChatFormatting.GRAY));
+        SoundHelper.play(player, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.55f, 1.35f);
     }
 
     // ---- Guild Chat & Helpers ----

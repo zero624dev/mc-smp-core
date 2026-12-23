@@ -166,8 +166,8 @@ public class CodexService {
     }
 
     public void tick(MinecraftServer server) {
-        // Scan player inventories every 40 ticks (2 seconds) for new codex items; skip unchanged inventories in O(1)
-        if (server.getTickCount() % 40 != 0) return;
+        // Scan player inventories every 40 ticks (2 seconds, staggered offset 13) for new codex items; skip unchanged inventories in O(1)
+        if (server.getTickCount() % 40 != 13) return;
         for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
             if (sp.isCreative() || sp.isSpectator() || !sp.isAlive()) continue;
             UUID id = sp.getUUID();

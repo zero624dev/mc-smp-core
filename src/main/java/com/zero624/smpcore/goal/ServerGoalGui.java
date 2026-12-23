@@ -83,6 +83,10 @@ public class ServerGoalGui extends SimpleGui {
     @Override
     public void onTick() {
         tickCounter++;
+        // Throttle live polling to every 10 ticks (0.5s) to avoid per-tick redraws during heavy activity bursts
+        if (tickCounter % 10 != 0) {
+            return;
+        }
         long v = goals.getStateVersion();
         if (v != lastVersion || tickCounter % 40 == 0) {
             lastVersion = v;

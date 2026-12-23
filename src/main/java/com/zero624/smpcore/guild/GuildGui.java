@@ -113,7 +113,7 @@ public class GuildGui extends SimpleGui {
                 .addLoreLine(Component.literal("길드 은행: " + config.formatMoney(guild.bankBalance)).withStyle(ChatFormatting.GREEN))
                 .addLoreLine(Component.literal("가입 방식: " + (guild.publicJoin ? "공개 가입 (즉시 가입)" : "승인제 / 초대 전용"))
                         .withStyle(guild.publicJoin ? ChatFormatting.GREEN : ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("✦ 길드 보너스: 접속 중인 길드원의 퀘스트·챌린지·상점·거래소 수익의 일부를 추가 획득!")
+                .addLoreLine(Component.literal("✦ 길드 보너스: 길드원의 퀘스트·챌린지·상점·거래소 수익의 일부를 추가 획득! (오프라인 포함)")
                         .withStyle(ChatFormatting.LIGHT_PURPLE))
                 .addLoreLine(Component.literal("길드 채팅: /gc <메시지>").withStyle(ChatFormatting.DARK_AQUA)));
 

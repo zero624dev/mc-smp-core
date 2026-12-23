@@ -6,10 +6,12 @@ import com.zero624.smpcore.item.SpecialItems;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.tags.EnchantmentTags;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.item.component.ItemLore;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
@@ -37,15 +39,29 @@ public final class EnchantValueHelper {
         if (stack == null || stack.isEmpty() || stack.is(Items.ENCHANTED_BOOK)) {
             return new EnchantValuation(0L, 0);
         }
-        if (!SpecialItems.getItemType(stack).isEmpty() || EnchantSecurityHelper.isAnySpecialBook(stack)) {
+
+        ItemEnchantments vanilla = stack.get(DataComponents.ENCHANTMENTS);
+        CustomData customData = stack.get(DataComponents.CUSTOM_DATA);
+        boolean hasVanilla = vanilla != null && !vanilla.isEmpty();
+        if (!hasVanilla && (customData == null || customData.isEmpty())) {
             return new EnchantValuation(0L, 0);
+        }
+
+        // Single copyTag() instead of up to 6 deep copies per stack
+        CompoundTag customTag = (customData != null && !customData.isEmpty()) ? customData.copyTag() : null;
+        if (customTag != null) {
+            if (!customTag.getStringOr(SpecialItems.ITEM_TYPE_KEY, "").isEmpty()) {
+                return new EnchantValuation(0L, 0);
+            }
+            if (stack.is(Items.BOOK) && !customTag.getStringOr(EnchantSecurityHelper.SPECIAL_BOOK_TAG, "").isEmpty()) {
+                return new EnchantValuation(0L, 0);
+            }
         }
 
         long expectedGold = 0L;
         int specialBooks = 0;
 
-        ItemEnchantments vanilla = stack.get(DataComponents.ENCHANTMENTS);
-        if (vanilla != null && !vanilla.isEmpty()) {
+        if (hasVanilla) {
             for (var entry : vanilla.entrySet()) {
                 Holder<Enchantment> holder = entry.getKey();
                 if (holder.is(EnchantmentTags.CURSE)) {
@@ -70,10 +86,16 @@ public final class EnchantValueHelper {
             }
         }
 
-        for (CustomEnchantType type : CustomEnchantType.values()) {
-            if (CustomEnchantHelper.hasEnchant(stack, type)) {
-                if (type.cost() > 0L && type.successRate() > 0.0) {
-                    expectedGold += Math.round(type.cost() / type.successRate());
+        if (customTag != null) {
+            var enchOpt = customTag.getCompound(CustomEnchantHelper.ROOT_TAG);
+            if (enchOpt.isPresent()) {
+                CompoundTag enchTag = enchOpt.get();
+                for (CustomEnchantType type : CustomEnchantType.values()) {
+                    if (enchTag.getIntOr(type.key(), 0) > 0) {
+                        if (type.cost() > 0L && type.successRate() > 0.0) {
+                            expectedGold += Math.round(type.cost() / type.successRate());
+                        }
+                    }
                 }
             }
         }
@@ -112,8 +134,17 @@ public final class EnchantValueHelper {
     public static boolean syncValueLore(ItemStack stack) {
         if (stack == null || stack.isEmpty()) return false;
 
-        EnchantValuation val = computeValuation(stack);
+        // Fast-exit for plain unenchanted items with no custom data and no lore (zero allocations)
         ItemLore existingLore = stack.get(DataComponents.LORE);
+        ItemEnchantments vanilla = stack.get(DataComponents.ENCHANTMENTS);
+        CustomData customData = stack.get(DataComponents.CUSTOM_DATA);
+        if (existingLore == null
+                && (vanilla == null || vanilla.isEmpty())
+                && (customData == null || customData.isEmpty())) {
+            return false;
+        }
+
+        EnchantValuation val = computeValuation(stack);
 
         int existingIdx = -1;
         List<Component> existingLines = (existingLore != null) ? existingLore.lines() : List.of();
