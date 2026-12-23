@@ -12,6 +12,7 @@ import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -53,14 +54,21 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.PlaceOnFluidBlockItem;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ButtonBlock;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.LeverBlock;
 import net.minecraft.world.level.block.RespawnAnchorBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
@@ -140,6 +148,12 @@ public class ChallengeService {
     private final Set<UUID> gatheringParticipants = ConcurrentHashMap.newKeySet();
     private final Set<UUID> gatheringLeftPlayers = ConcurrentHashMap.newKeySet();
     private final Map<UUID, Long> pendingJoinRestoreTick = new ConcurrentHashMap<>();
+    private UUID gatheringHostUuid = null;
+    private String gatheringHostName = null;
+    private String gatheringWorldId = null;
+    private double gatheringX = 0.0;
+    private double gatheringY = 0.0;
+    private double gatheringZ = 0.0;
 
     // Per-run state
     private boolean altitudeHighest = true;
@@ -332,6 +346,15 @@ public class ChallengeService {
                         .withStyle(ChatFormatting.RED));
                 return InteractionResult.FAIL;
             }
+            if (isGatheringParticipant(sp.getUUID())) {
+                BlockState clicked = world.getBlockState(hitResult.getBlockPos());
+                boolean allowedDoorInteract = !sp.isShiftKeyDown() && isGatheringInteractiveBlock(clicked);
+                if (!allowedDoorInteract && isBlockPlacementItem(held)) {
+                    sp.sendOverlayMessage(Component.literal("[챌린지] 집결형 챌린지 참가 중에는 블록을 설치할 수 없습니다!")
+                            .withStyle(ChatFormatting.RED));
+                    return InteractionResult.FAIL;
+                }
+            }
             if (phase == Phase.IDLE || currentType != ChallengeType.TOUCH_GRASS) {
                 return InteractionResult.PASS;
             }
@@ -362,6 +385,24 @@ public class ChallengeService {
         // Block putting bomb TNT into ItemFrames, ArmorStands, Allays, etc.
         UseEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
             if (!world.isClientSide() && player instanceof ServerPlayer sp && isBombTag(sp.getItemInHand(hand))) {
+                return InteractionResult.FAIL;
+            }
+            return InteractionResult.PASS;
+        });
+
+        // Block liquid/water-surface block placement (buckets, lily pads, etc.) while participating in gathering events
+        UseItemCallback.EVENT.register((player, world, hand) -> {
+            if (world.isClientSide() || !(player instanceof ServerPlayer sp)) {
+                return InteractionResult.PASS;
+            }
+            if (!isGatheringParticipant(sp.getUUID())) {
+                return InteractionResult.PASS;
+            }
+            ItemStack held = sp.getItemInHand(hand);
+            if (held.getItem() instanceof PlaceOnFluidBlockItem
+                    || (held.getItem() instanceof BucketItem && !held.is(Items.BUCKET))) {
+                sp.sendOverlayMessage(Component.literal("[챌린지] 집결형 챌린지 참가 중에는 블록을 설치할 수 없습니다!")
+                        .withStyle(ChatFormatting.RED));
                 return InteractionResult.FAIL;
             }
             return InteractionResult.PASS;
@@ -799,6 +840,103 @@ public class ChallengeService {
 
     // ---- Gathering Arena Join / Leave / Safety ----
 
+    public boolean isGatheringParticipant(UUID uuid) {
+        return phase != Phase.IDLE
+                && currentType != null
+                && currentType.isGatheringType()
+                && gatheringParticipants.contains(uuid);
+    }
+
+    private static boolean isBlockPlacementItem(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        Item item = stack.getItem();
+        return item instanceof BlockItem
+                || (item instanceof BucketItem && !stack.is(Items.BUCKET))
+                || stack.is(Items.FLINT_AND_STEEL)
+                || stack.is(Items.FIRE_CHARGE);
+    }
+
+    private static boolean isGatheringInteractiveBlock(BlockState state) {
+        Block b = state.getBlock();
+        return b instanceof DoorBlock
+                || b instanceof TrapDoorBlock
+                || b instanceof FenceGateBlock
+                || b instanceof ButtonBlock
+                || b instanceof LeverBlock;
+    }
+
+    private void pickGatheringHostAndLocation(MinecraftServer server) {
+        List<ServerPlayer> allPlayers = server.getPlayerList().getPlayers();
+        List<ServerPlayer> survivalCandidates = new ArrayList<>();
+        for (ServerPlayer sp : allPlayers) {
+            if (sp.isAlive() && !sp.isSpectator() && !sp.isCreative()) {
+                survivalCandidates.add(sp);
+            }
+        }
+        ServerPlayer host = null;
+        if (!survivalCandidates.isEmpty()) {
+            host = survivalCandidates.get(random.nextInt(survivalCandidates.size()));
+        } else if (!allPlayers.isEmpty()) {
+            host = allPlayers.get(random.nextInt(allPlayers.size()));
+        }
+
+        if (host != null) {
+            this.gatheringHostUuid = host.getUUID();
+            this.gatheringHostName = host.getName().getString();
+            this.gatheringWorldId = host.level().dimension().identifier().toString();
+            BlockPos safePos = findSafeSurfacePos(host.level(), host.getX(), host.getY(), host.getZ());
+            this.gatheringX = safePos.getX() + 0.5;
+            this.gatheringY = safePos.getY();
+            this.gatheringZ = safePos.getZ() + 0.5;
+
+            if (host.isAlive() && !host.isSpectator() && !host.isCreative()) {
+                UUID hostId = host.getUUID();
+                if (pendingJoinRestoreTick.remove(hostId) != null) {
+                    restorePlayerFromDb(server, host);
+                } else {
+                    ReturnPoint stale = loadReturnPoint(hostId);
+                    if (stale != null && !sessionId.equals(stale.sessionId())) {
+                        restorePlayerFromDb(server, host);
+                    }
+                }
+                if (loadReturnPoint(hostId) == null) {
+                    ReturnPoint rp = new ReturnPoint(
+                            hostId, sessionId,
+                            host.level().dimension().identifier().toString(),
+                            host.getX(), host.getY(), host.getZ(),
+                            host.getYRot(), host.getXRot()
+                    );
+                    saveReturnPoint(rp);
+                }
+                gatheringParticipants.add(hostId);
+                participantNames.put(hostId, host.getName().getString());
+                host.sendSystemMessage(Component.literal("[챌린지] 집결지 호스트로 지목되어 자동 참가되었습니다! (이탈: /challenge leave)")
+                        .withStyle(ChatFormatting.GREEN));
+            }
+        } else {
+            this.gatheringHostUuid = null;
+            this.gatheringHostName = null;
+            this.gatheringWorldId = config.gatheringArenaWorld;
+            this.gatheringX = config.gatheringArenaX;
+            this.gatheringY = config.gatheringArenaY;
+            this.gatheringZ = config.gatheringArenaZ;
+        }
+    }
+
+    private String formatGatheringLocation() {
+        String dimLabel = switch (gatheringWorldId == null ? "" : gatheringWorldId) {
+            case "minecraft:the_nether" -> "[네더] ";
+            case "minecraft:the_end" -> "[엔드] ";
+            default -> "";
+        };
+        String coords = String.format("%s(%d, %d, %d)", dimLabel,
+                (int) Math.floor(gatheringX), (int) Math.floor(gatheringY), (int) Math.floor(gatheringZ));
+        if (gatheringHostName != null) {
+            return gatheringHostName + "님 위치 " + coords;
+        }
+        return coords;
+    }
+
     public String joinGathering(ServerPlayer sp) {
         if (phase == Phase.IDLE || currentType == null || !currentType.isGatheringType()) {
             return "현재 집결형 챌린지가 진행 중이 아닙니다.";
@@ -814,9 +952,9 @@ public class ChallengeService {
             return "이미 중도 이탈하여 재참가할 수 없습니다.";
         }
         MinecraftServer server = sp.level().getServer();
-        ServerLevel arenaLevel = resolveArenaLevel(server);
-        if (arenaLevel == null) {
-            return "아레나 월드를 찾을 수 없습니다.";
+        ServerLevel targetLevel = resolveGatheringLevel(server);
+        if (targetLevel == null) {
+            return "집결 월드를 찾을 수 없습니다.";
         }
 
         // Drain any stale return point from a previous session before saving the new one
@@ -842,9 +980,9 @@ public class ChallengeService {
             saveReturnPoint(rp);
         }
 
-        BlockPos safeArena = findSafeSurfacePos(arenaLevel, config.gatheringArenaX, config.gatheringArenaY, config.gatheringArenaZ);
+        BlockPos safePos = findSafeSurfacePos(targetLevel, gatheringX, gatheringY, gatheringZ);
         sp.resetFallDistance();
-        sp.teleportTo(arenaLevel, safeArena.getX() + 0.5, safeArena.getY(), safeArena.getZ() + 0.5,
+        sp.teleportTo(targetLevel, safePos.getX() + 0.5, safePos.getY(), safePos.getZ() + 0.5,
                 Set.of(), sp.getYRot(), sp.getXRot(), false);
         int graceTicks = Math.max(20, config.gatheringReturnGraceSeconds * 20);
         sp.addEffect(new MobEffectInstance(MobEffects.RESISTANCE, graceTicks, 4, false, false, true));
@@ -862,6 +1000,11 @@ public class ChallengeService {
         BlockPos preferred = new BlockPos(bx, py, bz);
         if (py > level.getMinY() + 1 && isStandable(level, preferred)) {
             return preferred;
+        }
+        // Handle standing on bottom slabs, stairs, carpets, snow layers inside roofed buildings
+        BlockPos above = preferred.above();
+        if (py + 1 > level.getMinY() + 1 && isStandable(level, above)) {
+            return above;
         }
         // Check surface heightmap first (prevents suffocating in hills or underground)
         int surfY = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx, bz);
@@ -907,6 +1050,18 @@ public class ChallengeService {
             transferHotPotatoAway(sp.level().getServer(), sp, id);
         }
         return null;
+    }
+
+    private ServerLevel resolveGatheringLevel(MinecraftServer server) {
+        if (server == null) return null;
+        if (gatheringWorldId != null && !gatheringWorldId.isEmpty()) {
+            try {
+                Identifier rl = Identifier.parse(gatheringWorldId);
+                ServerLevel lvl = server.getLevel(ResourceKey.create(Registries.DIMENSION, rl));
+                if (lvl != null) return lvl;
+            } catch (Exception ignored) {}
+        }
+        return resolveArenaLevel(server);
     }
 
     private ServerLevel resolveArenaLevel(MinecraftServer server) {
@@ -1120,29 +1275,29 @@ public class ChallengeService {
     private void enforceArenaLeash(MinecraftServer server) {
         double radius = Math.max(10.0, config.gatheringArenaRadius);
         double maxDistSq = radius * radius;
-        ServerLevel arenaLevel = resolveArenaLevel(server);
-        if (arenaLevel == null) return;
+        ServerLevel targetLevel = resolveGatheringLevel(server);
+        if (targetLevel == null) return;
         for (UUID id : new ArrayList<>(gatheringParticipants)) {
             ServerPlayer sp = server.getPlayerList().getPlayer(id);
             if (sp == null || !sp.isAlive() || sp.isCreative() || sp.isSpectator()) continue;
-            if (sp.level() != arenaLevel) {
-                BlockPos safeArena = findSafeSurfacePos(arenaLevel, config.gatheringArenaX, config.gatheringArenaY, config.gatheringArenaZ);
-                sp.teleportTo(arenaLevel, safeArena.getX() + 0.5, safeArena.getY(), safeArena.getZ() + 0.5,
+            if (sp.level() != targetLevel) {
+                BlockPos safePos = findSafeSurfacePos(targetLevel, gatheringX, gatheringY, gatheringZ);
+                sp.teleportTo(targetLevel, safePos.getX() + 0.5, safePos.getY(), safePos.getZ() + 0.5,
                         Set.of(), sp.getYRot(), sp.getXRot(), false);
                 continue;
             }
-            double dx = sp.getX() - config.gatheringArenaX;
-            double dz = sp.getZ() - config.gatheringArenaZ;
+            double dx = sp.getX() - gatheringX;
+            double dz = sp.getZ() - gatheringZ;
             double distSq = dx * dx + dz * dz;
             if (distSq > maxDistSq) {
                 double dist = Math.sqrt(distSq);
-                double nx = config.gatheringArenaX + (dx / dist) * (radius - 2.0);
-                double nz = config.gatheringArenaZ + (dz / dist) * (radius - 2.0);
-                BlockPos safeBound = findSafeSurfacePos(arenaLevel, nx, sp.getY(), nz);
-                sp.teleportTo(arenaLevel, safeBound.getX() + 0.5, safeBound.getY(), safeBound.getZ() + 0.5,
+                double nx = gatheringX + (dx / dist) * (radius - 2.0);
+                double nz = gatheringZ + (dz / dist) * (radius - 2.0);
+                BlockPos safeBound = findSafeSurfacePos(targetLevel, nx, sp.getY(), nz);
+                sp.teleportTo(targetLevel, safeBound.getX() + 0.5, safeBound.getY(), safeBound.getZ() + 0.5,
                         Set.of(), sp.getYRot(), sp.getXRot(), false);
                 SoundHelper.play(sp, SoundEvents.NOTE_BLOCK_BASS.value(), 0.7f, 0.7f);
-                sp.sendOverlayMessage(Component.literal("[챌린지] 아레나 경계를 벗어날 수 없습니다! (이탈: /challenge leave)")
+                sp.sendOverlayMessage(Component.literal("[챌린지] 집결 구역을 벗어날 수 없습니다! (이탈: /challenge leave)")
                         .withStyle(ChatFormatting.RED));
             }
         }
@@ -1476,6 +1631,12 @@ public class ChallengeService {
         this.stockTracks.clear();
         this.speedrunFinishOrder = 0;
         this.activeElapsedTicks = 0L;
+        this.gatheringHostUuid = null;
+        this.gatheringHostName = null;
+        this.gatheringWorldId = null;
+        this.gatheringX = 0.0;
+        this.gatheringY = 0.0;
+        this.gatheringZ = 0.0;
     }
 
     public boolean startChallenge(MinecraftServer server, ChallengeType type, boolean skipPrep) {
@@ -1487,6 +1648,10 @@ public class ChallengeService {
         clearRunState();
         gatheringParticipants.clear();
         gatheringLeftPlayers.clear();
+
+        if (type.isGatheringType()) {
+            pickGatheringHostAndLocation(server);
+        }
 
         while (recentHistory.size() >= 3) {
             recentHistory.pollFirst();
@@ -1515,8 +1680,9 @@ public class ChallengeService {
                                 .withColor(ChatFormatting.GREEN)
                                 .withBold(true)
                                 .withClickEvent(new ClickEvent.RunCommand("/challenge join"))
-                                .withHoverEvent(new HoverEvent.ShowText(Component.literal("클릭하여 아레나로 이동합니다"))));
+                                .withHoverEvent(new HoverEvent.ShowText(Component.literal("클릭하여 집결 위치로 이동합니다"))));
                 broadcastToUnmuted(server, Component.literal("집결형 챌린지! ").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
+                        .append(Component.literal("시작 위치: " + formatGatheringLocation() + " ").withStyle(ChatFormatting.YELLOW))
                         .append(joinBtn));
             }
             broadcastToUnmuted(server, Component.literal(config.challengePrepSeconds + "초 후 시작됩니다! (알림 끄기: /challenge mute)")
@@ -1562,6 +1728,17 @@ public class ChallengeService {
         broadcastToUnmuted(server, Component.literal("[챌린지 시작!] ")
                 .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD)
                 .append(Component.literal(currentType.title() + " — " + buildDetailedRule()).withStyle(ChatFormatting.WHITE)));
+        if (currentType.isGatheringType()) {
+            Component joinBtn = Component.literal("[✔ /challenge join 참가하기]")
+                    .withStyle(style -> style
+                            .withColor(ChatFormatting.GREEN)
+                            .withBold(true)
+                            .withClickEvent(new ClickEvent.RunCommand("/challenge join"))
+                            .withHoverEvent(new HoverEvent.ShowText(Component.literal("클릭하여 집결 위치로 이동합니다"))));
+            broadcastToUnmuted(server, Component.literal("집결 위치: " + formatGatheringLocation() + " ")
+                    .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
+                    .append(joinBtn));
+        }
         updateActiveBossBar(server);
     }
 

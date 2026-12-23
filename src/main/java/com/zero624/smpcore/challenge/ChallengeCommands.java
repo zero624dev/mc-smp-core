@@ -65,7 +65,7 @@ public final class ChallengeCommands {
                                         ctx.getSource().sendFailure(Component.literal("[챌린지] " + err));
                                         return 0;
                                     }
-                                    ctx.getSource().sendSuccess(() -> Component.literal("[챌린지] 아레나에 참가했습니다! (이탈: /challenge leave)")
+                                    ctx.getSource().sendSuccess(() -> Component.literal("[챌린지] 집결 위치로 이동하여 참가했습니다! (이탈: /challenge leave)")
                                             .withStyle(ChatFormatting.GREEN), false);
                                     return 1;
                                 }))
