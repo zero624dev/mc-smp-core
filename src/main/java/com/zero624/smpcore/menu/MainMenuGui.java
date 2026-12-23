@@ -264,17 +264,16 @@ public class MainMenuGui extends SimpleGui {
         long shopSecs = shop.getSecondsUntilNextCycle();
         GuiElementBuilder shopBtn = new GuiElementBuilder(Items.EMERALD)
                 .setName(Component.literal("변동 시세 상점").withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
-                .addLoreLine(Component.literal("농사·낚시·광물·전리품 판매 (/shop)").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("농사·낚시·광물·도축·전리품 판매 (/shop)").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal(String.format("다음 시세 변동: %d분 %02d초", shopSecs / 60, shopSecs % 60))
                         .withStyle(ChatFormatting.AQUA));
         List<ShopItemDef> specs = shop.getSpecialties();
         if (!specs.isEmpty()) {
-            StringBuilder specLine = new StringBuilder("★ 오늘의 특산물: ");
-            for (int i = 0; i < specs.size(); i++) {
-                if (i > 0) specLine.append(", ");
-                specLine.append(specs.get(i).displayName());
+            shopBtn.addLoreLine(Component.literal("★ 오늘의 특산물 (탭별 1종):").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
+            for (ShopItemDef spec : specs) {
+                shopBtn.addLoreLine(Component.literal("  • [" + spec.category().displayName() + "] " + spec.displayName())
+                        .withStyle(ChatFormatting.YELLOW));
             }
-            shopBtn.addLoreLine(Component.literal(specLine.toString()).withStyle(ChatFormatting.GOLD));
         }
         shopBtn.addLoreLine(Component.literal("▶ 클릭하여 열기").withStyle(ChatFormatting.YELLOW))
                 .setCallback(() -> {

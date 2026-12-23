@@ -8,6 +8,7 @@ public enum ShopCategory {
     FARMING("농사", Items.GOLDEN_HOE, ChatFormatting.GREEN),
     FISHING("낚시", Items.FISHING_ROD, ChatFormatting.AQUA),
     MINING("광물", Items.IRON_PICKAXE, ChatFormatting.GOLD),
+    BUTCHERY("도축", Items.BEEF, ChatFormatting.RED),
     MOB_DROPS("전리품", Items.IRON_SWORD, ChatFormatting.LIGHT_PURPLE);
 
     private final String displayName;

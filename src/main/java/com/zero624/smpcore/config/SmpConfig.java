@@ -20,7 +20,7 @@ public class SmpConfig {
 
     // Dynamic Shop settings
     public int marketCycleMinutes = 20;
-    public int specialtyCount = 2;
+    public int specialtyCount = 5; // legacy (Shop now picks 1 specialty per ShopCategory tab)
     public double specialtyMultiplier = 1.5;
     public double maxRandomFluctuation = 0.15;
     public double volumePressureFactor = 0.0005; // legacy (superseded by value-based cap below)
@@ -58,7 +58,7 @@ public class SmpConfig {
     public int challengeMinPlayersEconomy = 5;
     public int challengeMinIntervalMinutes = 10;
     public int challengeMaxIntervalMinutes = 10;
-    public int challengePrepSeconds = 120;
+    public int challengePrepSeconds = 60;
     public String gatheringArenaWorld = "minecraft:overworld";
     public double gatheringArenaX = 0.5;
     public double gatheringArenaY = 64.0;
@@ -72,7 +72,7 @@ public class SmpConfig {
     // Stock Market settings
     public int stockCycleMinutes = 5;
     public double stockSellFeeRate = 0.01; // legacy fallback
-    public double stockNormalSellFeeRate = 0.02;      // 2% sell fee for NORMAL stocks
+    public double stockNormalSellFeeRate = 0.03;      // 3% sell fee for NORMAL stocks
     public double stockDerivativeSellFeeRate = 0.04;  // 4% sell fee for _INV1, _LEV2, _INV2
     public double stockDailyDividendRate = 0.01;      // 1% daily dividend on net-long NORMAL holdings
     public long stockDailyDividendCap = 0L;           // 0 = unlimited per account

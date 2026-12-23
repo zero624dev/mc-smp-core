@@ -20,7 +20,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -102,12 +102,29 @@ public class DynamicShopService {
         add(Items.DIAMOND, "다이아몬드", ShopCategory.MINING, 220);
         add(Items.EMERALD, "에메랄드", ShopCategory.MINING, 22);
 
-        // 전리품 (Mob Drops — 13종)
+        // 도축 (Butchery — 16종)
+        add(Items.LEATHER, "가죽", ShopCategory.BUTCHERY, 12);
+        add(Items.RABBIT_HIDE, "토끼 가죽", ShopCategory.BUTCHERY, 16);
+        add(Items.RABBIT_FOOT, "토끼 발", ShopCategory.BUTCHERY, 65);
+        add(Items.FEATHER, "깃털", ShopCategory.BUTCHERY, 4);
+        add(Items.EGG, "달걀", ShopCategory.BUTCHERY, 3);
+        add(Items.WOOL.white(), "흰색 양모", ShopCategory.BUTCHERY, 6);
+        add(Items.BEEF, "익히지 않은 소고기", ShopCategory.BUTCHERY, 10);
+        add(Items.COOKED_BEEF, "스테이크", ShopCategory.BUTCHERY, 12);
+        add(Items.PORKCHOP, "익히지 않은 돼지고기", ShopCategory.BUTCHERY, 10);
+        add(Items.COOKED_PORKCHOP, "익힌 돼지고기", ShopCategory.BUTCHERY, 12);
+        add(Items.MUTTON, "익히지 않은 양고기", ShopCategory.BUTCHERY, 8);
+        add(Items.COOKED_MUTTON, "익힌 양고기", ShopCategory.BUTCHERY, 10);
+        add(Items.CHICKEN, "익히지 않은 닭고기", ShopCategory.BUTCHERY, 6);
+        add(Items.COOKED_CHICKEN, "익힌 닭고기", ShopCategory.BUTCHERY, 8);
+        add(Items.RABBIT, "익히지 않은 토끼고기", ShopCategory.BUTCHERY, 14);
+        add(Items.COOKED_RABBIT, "익힌 토끼고기", ShopCategory.BUTCHERY, 16);
+
+        // 전리품 (Mob Drops — 12종)
         add(Items.ROTTEN_FLESH, "썩은 살점", ShopCategory.MOB_DROPS, 5);
         add(Items.BONE, "뼈", ShopCategory.MOB_DROPS, 10);
         add(Items.STRING, "실", ShopCategory.MOB_DROPS, 9);
         add(Items.SPIDER_EYE, "거미 눈", ShopCategory.MOB_DROPS, 8);
-        add(Items.LEATHER, "가죽", ShopCategory.MOB_DROPS, 12);
         add(Items.GUNPOWDER, "화약", ShopCategory.MOB_DROPS, 13);
         add(Items.ENDER_PEARL, "엔더 진주", ShopCategory.MOB_DROPS, 12);
         add(Items.SLIME_BALL, "슬라임볼", ShopCategory.MOB_DROPS, 24);
@@ -218,8 +235,34 @@ public class DynamicShopService {
                 activeStates.put(def.id(), state);
             }
 
-            boolean anySpecialty = activeStates.values().stream().anyMatch(MarketPriceState::specialty);
-            if (!anySpecialty && !catalog.isEmpty()) {
+            // Ensure every shop category tab has exactly 1 active specialty (handles upgrades from legacy specialtyCount)
+            Map<ShopCategory, Integer> specCountByCat = new LinkedHashMap<>();
+            for (ShopItemDef def : catalog) {
+                MarketPriceState st = activeStates.get(def.id());
+                if (st != null && st.specialty()) {
+                    specCountByCat.merge(def.category(), 1, Integer::sum);
+                }
+            }
+            boolean validPerCategory = true;
+            for (ShopCategory cat : ShopCategory.values()) {
+                if (getItemsByCategory(cat).isEmpty()) continue;
+                if (specCountByCat.getOrDefault(cat, 0) != 1) {
+                    validPerCategory = false;
+                    break;
+                }
+            }
+            if (!validPerCategory && !catalog.isEmpty()) {
+                for (ShopItemDef def : catalog) {
+                    MarketPriceState prev = activeStates.get(def.id());
+                    if (prev != null && prev.specialty()) {
+                        activeStates.put(def.id(), new MarketPriceState(
+                                prev.currentPrice(), prev.previousPrice(), prev.cycleVolume(), false));
+                    }
+                }
+                try (PreparedStatement clearPs = conn.prepareStatement(
+                        "UPDATE shop_market_state SET is_specialty = 0 WHERE is_specialty = 1")) {
+                    clearPs.executeUpdate();
+                }
                 pickInitialSpecialties(conn, activeStates, now);
             }
             return activeStates;
@@ -231,40 +274,19 @@ public class DynamicShopService {
     }
 
     /**
-     * Pick specialties across distinct categories first so large categories (like Fishing with Gone Fishing!)
-     * do not dominate both specialty slots every cycle.
+     * Pick exactly one random specialty item per shop category tab.
      */
     private List<String> pickSpecialtyIds() {
-        int specCount = Math.min(Math.max(1, config.specialtyCount), catalog.size());
         Map<ShopCategory, List<ShopItemDef>> byCategory = new LinkedHashMap<>();
         for (ShopItemDef def : catalog) {
             byCategory.computeIfAbsent(def.category(), k -> new ArrayList<>()).add(def);
         }
 
-        List<ShopCategory> categories = new ArrayList<>(byCategory.keySet());
-        Collections.shuffle(categories, random);
-
-        List<String> picked = new ArrayList<>(specCount);
-        for (ShopCategory cat : categories) {
-            if (picked.size() >= specCount) break;
+        List<String> picked = new ArrayList<>();
+        for (ShopCategory cat : ShopCategory.values()) {
             List<ShopItemDef> items = byCategory.get(cat);
             if (items != null && !items.isEmpty()) {
                 picked.add(items.get(random.nextInt(items.size())).id());
-            }
-        }
-
-        // Fallback if specialtyCount exceeds the number of categories
-        if (picked.size() < specCount) {
-            List<ShopItemDef> remaining = new ArrayList<>();
-            for (ShopItemDef def : catalog) {
-                if (!picked.contains(def.id())) {
-                    remaining.add(def);
-                }
-            }
-            Collections.shuffle(remaining, random);
-            for (ShopItemDef def : remaining) {
-                if (picked.size() >= specCount) break;
-                picked.add(def.id());
             }
         }
         return picked;
@@ -394,7 +416,10 @@ public class DynamicShopService {
     }
 
     public List<ShopItemDef> getSpecialties() {
-        return catalog.stream().filter(d -> getState(d).specialty()).toList();
+        return catalog.stream()
+                .filter(d -> getState(d).specialty())
+                .sorted(Comparator.comparing(ShopItemDef::category))
+                .toList();
     }
 
     public ShopItemDef getByItem(Item item) {

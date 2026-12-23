@@ -2,13 +2,13 @@ package com.zero624.smpcore.challenge;
 
 public enum ChallengeType {
     // A. 이동 & 스턴트 (5종)
-    ALTITUDE_EXTREME("altitude_extreme", "최고/최저 좌표 도달", "이동 & 스턴트", 5,
+    ALTITUDE_EXTREME("altitude_extreme", "최고/최저 좌표 도달", "이동 & 스턴트", 3,
             "종료 시점 기준 목표(최고 또는 최저) Y좌표에 가장 가깝게 도달하세요!", "Y", true, false, false),
-    WATER_MLG("water_mlg", "물 양동이 착지 MLG", "이동 & 스턴트", 5,
+    WATER_MLG("water_mlg", "물 양동이 착지 MLG", "이동 & 스턴트", 3,
             "낙하 대미지 없이 가장 높은 낙차에서 물 착지에 성공하세요!", "m", true, false, false),
-    BOAT_SPRINT("boat_sprint", "얼음/바다 보트 질주", "이동 & 스턴트", 5,
+    BOAT_SPRINT("boat_sprint", "얼음/바다 보트 질주", "이동 & 스턴트", 3,
             "오버월드에서 보트를 타고 가장 먼 거리를 질주하세요!", "m", true, false, false),
-    RED_LIGHT_GREEN_LIGHT("red_light_green_light", "무궁화 꽃이 피었습니다", "이동 & 스턴트", 5,
+    RED_LIGHT_GREEN_LIGHT("red_light_green_light", "무궁화 꽃이 피었습니다", "이동 & 스턴트", 3,
             "초록 불에만 수평 이동하세요! 빨간 불에 움직이거나 고개를 돌리면 점수 50% 차감!", "m", true, false, false),
     BIOME_EXPLORER("biome_explorer", "전국 팔도 유람", "이동 & 스턴트", 7,
             "겉날개·TP 없이 가장 많은 종류의 바이옴을 직접 탐험하세요!", "종", true, false, false),
@@ -46,9 +46,9 @@ public enum ChallengeType {
             "가장 다양한 피해 유형(Damage Type)을 맞아 수집하세요! (사망 시 절반 손실)", "종", false, false, false),
 
     // E. 교류 & 경제 (4종)
-    REVERSE_HOT_POTATO("reverse_hot_potato", "내 폭탄 내놔!", "교류 & 경제", 5,
+    REVERSE_HOT_POTATO("reverse_hot_potato", "내 폭탄 내놔!", "교류 & 경제", 3,
             "폭탄 보유자를 때려 빼앗으세요! 종료 시 최종 보유자 1등! (/challenge join)", "초", false, true, false),
-    HUMAN_FISHING("human_fishing", "월척이요! 인간 낚시", "교류 & 경제", 5,
+    HUMAN_FISHING("human_fishing", "월척이요! 인간 낚시", "교류 & 경제", 3,
             "낚싯대로 참가자(+3)와 몹(+1)을 끌어당기세요! (/challenge join)", "점", false, true, false),
     ENHANCE_FAIL_KING("enhance_fail_king", "강화 똥손 대회", "교류 & 경제", 7,
             "강화소(/enhance)에서 실패로 소각된 골드 합계로 경쟁합니다!", "G", false, false, true),

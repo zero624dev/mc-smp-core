@@ -175,7 +175,8 @@ public class ShopGui extends SimpleGui {
             info.addLoreLine(Component.literal("  없음").withStyle(ChatFormatting.GRAY));
         } else {
             for (ShopItemDef def : specs) {
-                info.addLoreLine(Component.literal("  • " + def.displayName() + " (" + config.formatMoney(shop.getEffectivePrice(def)) + ")")
+                info.addLoreLine(Component.literal("  • [" + def.category().displayName() + "] "
+                                + def.displayName() + " (" + config.formatMoney(shop.getEffectivePrice(def)) + ")")
                         .withStyle(ChatFormatting.YELLOW));
             }
         }
@@ -241,7 +242,7 @@ public class ShopGui extends SimpleGui {
                     }
                 });
         if (confirming) btn.glow();
-        this.setSlot(6, btn);
+        this.setSlot(53, btn);
     }
 
     private void refreshUiInternal(boolean updateTitle) {
@@ -278,7 +279,7 @@ public class ShopGui extends SimpleGui {
         if (sellBoxSelected) sellBoxTab.glow();
         this.setSlot(0, sellBoxTab);
 
-        // Category tabs (slots 1, 2, 3, 4)
+        // Category tabs (slots 1, 2, 3, 4, 5)
         ShopCategory[] categories = ShopCategory.values();
         for (int i = 0; i < categories.length; i++) {
             ShopCategory cat = categories[i];
@@ -307,7 +308,7 @@ public class ShopGui extends SimpleGui {
             this.setSlot(1 + i, tab);
         }
 
-        // Special Items & Cash Checks tab (slot 5)
+        // Special Items & Cash Checks tab (slot 6)
         GuiElementBuilder specialTab = new GuiElementBuilder(Items.PAPER)
                 .setName(Component.literal((specialItemsMode ? "▶ " : "") + "특수 아이템 / 수표")
                         .withStyle(style -> style.withColor(ChatFormatting.AQUA).withBold(specialItemsMode).withItalic(false)))
@@ -325,10 +326,7 @@ public class ShopGui extends SimpleGui {
                     }
                 });
         if (specialItemsMode) specialTab.glow();
-        this.setSlot(5, specialTab);
-
-        // Sell all button (slot 6 — separated from Close button, with 2-click confirmation)
-        updateSellAllButton();
+        this.setSlot(6, specialTab);
 
         // Player balance & market timer (slot 7)
         updateBalanceAndTimerSlot();
@@ -370,6 +368,9 @@ public class ShopGui extends SimpleGui {
                     cleanupOnClose();
                     MainMenuGui.openFor(player);
                 }));
+
+        // Sell all button (slot 53, bottom-right corner — placed after tab fillers, with 2-click confirmation)
+        updateSellAllButton();
 
         // Update title AFTER populating slots so forceUpdateAll sends fresh slots without 1-tick flash
         if (updateTitle || !titleInitialized) {

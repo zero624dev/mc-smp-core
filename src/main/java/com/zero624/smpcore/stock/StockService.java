@@ -31,7 +31,9 @@ import java.util.concurrent.atomic.AtomicLong;
 
 public class StockService {
     public static final long MERGE_RATIO = 5L;
-    private static final double DEADZONE_LOG = Math.log(1.8);
+    private static final double DEADZONE_LOG = Math.log(1.35);
+    private static final double MEAN_PULL_COEFF = 0.0003;
+    private static final double MEAN_PULL_CAP = 0.00024; // ±0.024% per cycle (< half of 2x carry 0.05%)
     private static final double DERIV_CARRY_COST = 0.0005; // 0.05% per cycle for 2x leverage products
     private static final ZoneId SEOUL_ZONE = ZoneId.of("Asia/Seoul");
     private static final String META_LAST_DIVIDEND_DATE = "last_dividend_date";
@@ -185,12 +187,12 @@ public class StockService {
     }
 
     private void registerDefaultStocks() {
-        add("BANK", "주민 중앙 은행", "THEME", Items.EMERALD, 400L, 0.035);
-        add("FARM", "대농장 협회", "FARMING", Items.HAY_BLOCK, 200L, 0.060);
-        add("MINE", "깊은암석 광산 길드", "MINING", Items.DIAMOND_PICKAXE, 350L, 0.075);
-        add("FISH", "대양 수산 조합", "FISHING", Items.SALMON, 250L, 0.085);
-        add("HUNT", "모험가 헌터 조합", "MOB_DROPS", Items.IRON_SWORD, 300L, 0.100);
-        add("NETHER", "네더 에너지 공사", "THEME", Items.BLAZE_ROD, 500L, 0.130);
+        add("BANK", "주민 중앙 은행", "THEME", Items.EMERALD, 400L, 0.030);
+        add("FARM", "대농장 협회", "FARMING", Items.HAY_BLOCK, 200L, 0.050);
+        add("MINE", "깊은암석 광산 길드", "MINING", Items.DIAMOND_PICKAXE, 350L, 0.065);
+        add("FISH", "대양 수산 조합", "FISHING", Items.SALMON, 250L, 0.075);
+        add("HUNT", "모험가 헌터 조합", "MOB_DROPS", Items.IRON_SWORD, 300L, 0.090);
+        add("NETHER", "네더 에너지 공사", "THEME", Items.BLAZE_ROD, 500L, 0.115);
     }
 
     private void add(String symbol, String name, String cat, net.minecraft.world.item.Item icon, long base, double vol) {
@@ -259,7 +261,7 @@ public class StockService {
         });
         states.clear();
         states.putAll(staged);
-        SmpCoreMod.LOGGER.info("Stock market v2 initialized with {} base stocks ({} total products with inverse/leverage).",
+        SmpCoreMod.LOGGER.info("Stock market v2.2 initialized with {} base stocks ({} total products with inverse/leverage).",
                 catalog.size(), catalog.size() * StockProductMode.values().length);
     }
 
@@ -317,23 +319,23 @@ public class StockService {
                 long sectorVol = volumeByCat.getOrDefault(def.linkedCategory(), 0L);
                 double vEff = def.volatility() * (1.0 + Math.min(0.35, sectorVol * 0.00012));
 
-                // Deadzone + variance-proportional mean pull
+                // Deadzone + fixed low-cap mean pull (shared as m * muPull across base and derivatives)
                 double x = Math.log((double) def.basePrice() / Math.max(1L, old.currentPrice()));
                 double muPull = 0.0;
                 if (Math.abs(x) > DEADZONE_LOG) {
-                    double varEff = (vEff * vEff) / 6.0;
-                    muPull = Math.clamp(0.25 * varEff * Math.signum(x) * (Math.abs(x) - DEADZONE_LOG), -0.002, 0.002);
+                    muPull = Math.clamp(MEAN_PULL_COEFF * Math.signum(x) * (Math.abs(x) - DEADZONE_LOG),
+                            -MEAN_PULL_CAP, MEAN_PULL_CAP);
                 }
 
-                // Symmetric noise or dedicated news shock (guaranteed direction match)
+                // Symmetric noise or dedicated news shock (pure vEff-proportional, guaranteed direction match)
                 boolean isNewsStock = (newsTarget != null && def.symbol().equals(newsTarget.symbol()));
                 double z;
                 double newsL = 0.0;
                 double newsH = 0.0;
                 String news;
                 if (isNewsStock) {
-                    newsL = 0.02 + 0.25 * vEff;
-                    newsH = 0.04 + 0.45 * vEff;
+                    newsL = 1.0 * vEff;
+                    newsH = 1.8 * vEff;
                     double dir = bullishNews ? 1.0 : -1.0;
                     z = dir * (newsL + (newsH - newsL) * random.nextDouble());
                     news = headline;
