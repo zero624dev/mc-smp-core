@@ -70,13 +70,13 @@ public class DynamicShopService {
     private void registerDefaultCatalog() {
         // 농사 (Farming — 16종)
         add(Items.WHEAT, "밀", ShopCategory.FARMING, 18);
-        add(Items.CARROT, "당근", ShopCategory.FARMING, 7);
-        add(Items.POTATO, "감자", ShopCategory.FARMING, 7);
+        add(Items.CARROT, "당근", ShopCategory.FARMING, 4);
+        add(Items.POTATO, "감자", ShopCategory.FARMING, 4);
         add(Items.BEETROOT, "비트", ShopCategory.FARMING, 22);
         add(Items.SUGAR_CANE, "사탕수수", ShopCategory.FARMING, 4);
         add(Items.MELON_SLICE, "수박 조각", ShopCategory.FARMING, 3);
         add(Items.PUMPKIN, "호박", ShopCategory.FARMING, 10);
-        add(Items.NETHER_WART, "네더 사마귀", ShopCategory.FARMING, 13);
+        add(Items.NETHER_WART, "네더 사마귀", ShopCategory.FARMING, 7);
         add(Items.COCOA_BEANS, "코코아 콩", ShopCategory.FARMING, 12);
         add(Items.SWEET_BERRIES, "달콤한 열매", ShopCategory.FARMING, 5);
         add(Items.GLOW_BERRIES, "발광 열매", ShopCategory.FARMING, 8);
