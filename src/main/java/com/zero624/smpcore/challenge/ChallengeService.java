@@ -2265,6 +2265,38 @@ public class ChallengeService {
         return nowMuted;
     }
 
+    public record PlayerChallengeProfile(int totalPoints, int weeklyPoints, int wins, int rank) {}
+
+    public PlayerChallengeProfile getPlayerChallengeProfile(UUID uuid) {
+        return db.execute(conn -> {
+            int totalPoints = 0;
+            int weeklyPoints = 0;
+            int wins = 0;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT total_points, weekly_points, wins FROM challenge_points WHERE uuid = ?")) {
+                ps.setString(1, uuid.toString());
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        totalPoints = rs.getInt("total_points");
+                        weeklyPoints = rs.getInt("weekly_points");
+                        wins = rs.getInt("wins");
+                    }
+                }
+            }
+            int rank = 0;
+            if (totalPoints > 0) {
+                try (PreparedStatement rps = conn.prepareStatement(
+                        "SELECT COUNT(*) + 1 FROM challenge_points WHERE total_points > ?")) {
+                    rps.setInt(1, totalPoints);
+                    try (ResultSet rrs = rps.executeQuery()) {
+                        if (rrs.next()) rank = rrs.getInt(1);
+                    }
+                }
+            }
+            return new PlayerChallengeProfile(totalPoints, weeklyPoints, wins, rank);
+        });
+    }
+
     public List<RankingEntry> getTopRankings(int limit) {
         return db.execute(conn -> {
             List<RankingEntry> list = new ArrayList<>();

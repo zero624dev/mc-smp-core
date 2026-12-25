@@ -52,6 +52,9 @@ public class ServerGoalService {
 
     public record ContributorEntry(UUID uuid, String name, long amount) {}
 
+    public enum SkipVoteStatus { VOTED, UNVOTED, SKIPPED, NOT_ACTIVE, COOLDOWN, PROGRESS_TOO_HIGH }
+    public record SkipVoteResult(SkipVoteStatus status, int currentVotes, int requiredVotes, long cooldownSecs) {}
+
     private static final long TOP1_REWARD = 15_000L;
     private static final long TOP2_REWARD = 10_000L;
     private static final long TOP3_REWARD = 6_000L;
@@ -101,6 +104,8 @@ public class ServerGoalService {
     }
 
     private final Set<UUID> mutedPlayers = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> skipVotes = ConcurrentHashMap.newKeySet();
+    private long lastSkipAtEpoch = 0L;
     private final Map<UUID, Integer> lastXpTotals = new HashMap<>();
     private final Set<DimPos> recentlyPlacedBlocks = ConcurrentHashMap.newKeySet();
     private final Map<UUID, ContributorRecord> contributionsCache = new HashMap<>();
@@ -293,6 +298,168 @@ public class ServerGoalService {
     public void onPlayerDisconnect(ServerPlayer player) {
         lastXpTotals.remove(player.getUUID());
         bossBar.removePlayer(player);
+        if (skipVotes.remove(player.getUUID())) {
+            stateVersion.incrementAndGet();
+        }
+    }
+
+    public int getSkipVoteCount() {
+        return skipVotes.size();
+    }
+
+    public boolean hasVotedSkip(UUID uuid) {
+        return skipVotes.contains(uuid);
+    }
+
+    public int getRequiredSkipVotes(MinecraftServer server) {
+        if (server == null) return 1;
+        int eligible = 0;
+        for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+            if (!sp.isSpectator()) eligible++;
+        }
+        if (eligible <= 1) return 1;
+        if (eligible == 2) return 2;
+        return (eligible / 2) + 1;
+    }
+
+    public long getSkipCooldownSecondsRemaining() {
+        int cdMin = Math.max(0, config.serverGoalSkipCooldownMinutes);
+        if (cdMin <= 0 || lastSkipAtEpoch <= 0L) return 0L;
+        long endsAt = lastSkipAtEpoch + (cdMin * 60L);
+        return Math.max(0L, endsAt - Instant.now().getEpochSecond());
+    }
+
+    public boolean isSkipBlockedByProgress() {
+        return targetAmount > 0L && (currentAmount * 2L) >= targetAmount;
+    }
+
+    public SkipVoteResult voteSkip(ServerPlayer player, MinecraftServer server) {
+        if (!config.serverGoalEnabled || phase != Phase.ACTIVE) {
+            return new SkipVoteResult(SkipVoteStatus.NOT_ACTIVE, 0, 0, 0L);
+        }
+        int required = getRequiredSkipVotes(server);
+        if (isSkipBlockedByProgress()) {
+            return new SkipVoteResult(SkipVoteStatus.PROGRESS_TOO_HIGH, skipVotes.size(), required, 0L);
+        }
+        long cdLeft = getSkipCooldownSecondsRemaining();
+        if (cdLeft > 0L) {
+            return new SkipVoteResult(SkipVoteStatus.COOLDOWN, skipVotes.size(), required, cdLeft);
+        }
+
+        UUID uid = player.getUUID();
+        if (skipVotes.remove(uid)) {
+            stateVersion.incrementAndGet();
+            return new SkipVoteResult(SkipVoteStatus.UNVOTED, skipVotes.size(), required, 0L);
+        }
+
+        skipVotes.add(uid);
+        int count = skipVotes.size();
+        stateVersion.incrementAndGet();
+
+        if (count >= required) {
+            executeSkip(server, false);
+            return new SkipVoteResult(SkipVoteStatus.SKIPPED, count, required, 0L);
+        }
+
+        if (server != null) {
+            Component voteBtn = Component.literal("[✔ 건너뛰기 투표 (/goal skip)]")
+                    .withStyle(style -> style
+                            .withColor(ChatFormatting.YELLOW)
+                            .withBold(true)
+                            .withClickEvent(new ClickEvent.RunCommand("/goal skip"))
+                            .withHoverEvent(new HoverEvent.ShowText(Component.literal("클릭하여 현재 공동 목표 건너뛰기에 투표합니다"))));
+            server.getPlayerList().broadcastSystemMessage(
+                    Component.literal("[공동 목표] ")
+                            .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                            .append(Component.literal(player.getName().getString() + "님이 「" + currentGoal.title()
+                                    + "」 건너뛰기에 투표했습니다! ")
+                                    .withStyle(ChatFormatting.WHITE))
+                            .append(Component.literal("(" + count + "/" + required + "명) ")
+                                    .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+                            .append(voteBtn),
+                    false
+            );
+        }
+        return new SkipVoteResult(SkipVoteStatus.VOTED, count, required, 0L);
+    }
+
+    public boolean forceSkip(MinecraftServer server) {
+        if (!config.serverGoalEnabled || phase != Phase.ACTIVE) {
+            return false;
+        }
+        executeSkip(server, true);
+        return true;
+    }
+
+    private void executeSkip(MinecraftServer server, boolean forcedByAdmin) {
+        ServerGoalType skippedGoal = this.currentGoal;
+        List<ContributorEntry> donorsToRefund = (skippedGoal.mode() == ServerGoalType.Mode.GOLD_DONATION)
+                ? getTopContributors(10000)
+                : List.of();
+
+        skipVotes.clear();
+        if (!forcedByAdmin) {
+            lastSkipAtEpoch = Instant.now().getEpochSecond();
+        }
+
+        // Refund all gold donations atomically if a GOLD_DONATION goal is skipped
+        long totalRefunded = 0L;
+        if (!donorsToRefund.isEmpty()) {
+            List<ContributorEntry> refunded = new ArrayList<>();
+            db.executeInTransaction(conn -> {
+                for (ContributorEntry e : donorsToRefund) {
+                    if (e.amount() <= 0L) continue;
+                    try {
+                        economy.depositInTx(conn, e.uuid(), e.name(), e.amount(),
+                                "SERVER_GOAL_SKIP_REFUND:" + skippedGoal.id());
+                        refunded.add(e);
+                        boolean online = server != null && server.getPlayerList().getPlayer(e.uuid()) != null;
+                        if (!online && SmpCoreMod.getNotices() != null) {
+                            SmpCoreMod.getNotices().addNoticeInTx(conn, e.uuid(),
+                                    "공동 목표 「" + skippedGoal.title() + "」가 건너뛰기되어 기부하신 "
+                                            + config.formatMoney(e.amount()) + "이(가) 전액 환불되었습니다.");
+                        }
+                    } catch (ArithmeticException ex) {
+                        SmpCoreMod.LOGGER.error("Failed to refund skipped goal donation to {} ({})", e.name(), e.uuid(), ex);
+                    }
+                }
+                return null;
+            });
+            for (ContributorEntry e : refunded) {
+                totalRefunded += e.amount();
+                if (server != null) {
+                    ServerPlayer online = server.getPlayerList().getPlayer(e.uuid());
+                    if (online != null) {
+                        online.sendSystemMessage(Component.literal("[공동 목표] ")
+                                .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                                .append(Component.literal("「" + skippedGoal.title() + "」 건너뛰기로 기부하신 "
+                                        + config.formatMoney(e.amount()) + "이(가) 환불되었습니다.")
+                                        .withStyle(ChatFormatting.GREEN)));
+                    }
+                }
+            }
+        }
+
+        if (server != null) {
+            String reason = forcedByAdmin ? "관리자 명령으로" : "투표 통과로";
+            server.getPlayerList().broadcastSystemMessage(
+                    Component.literal("[공동 목표] ")
+                            .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                            .append(Component.literal(reason + " 「" + skippedGoal.title()
+                                    + "」 목표를 건너뛰고 새 목표를 시작합니다!")
+                                    .withStyle(ChatFormatting.YELLOW)),
+                    false
+            );
+            if (totalRefunded > 0L) {
+                server.getPlayerList().broadcastSystemMessage(
+                        Component.literal("  기부된 총 " + config.formatMoney(totalRefunded) + "은(는) 모든 기부자에게 전액 환불되었습니다.")
+                                .withStyle(ChatFormatting.GREEN),
+                        false
+                );
+            }
+        }
+
+        startNewGoal(server, pickNextGoal(skippedGoal));
     }
 
     public void registerEvents() {
@@ -534,6 +701,7 @@ public class ServerGoalService {
         int buffMinutes = Math.max(5, config.serverGoalBuffDurationMinutes);
 
         ServerGoalType finishedGoal = this.currentGoal;
+        this.skipVotes.clear();
         this.phase = Phase.COOLDOWN;
         this.nextChangeAt = now + (cooldownMinutes * 60L);
         this.activeBuff = chosenBuff;
@@ -622,6 +790,7 @@ public class ServerGoalService {
         this.currentAmount = 0L;
         this.phase = Phase.ACTIVE;
         this.nextChangeAt = 0L;
+        this.skipVotes.clear();
         this.contributionsCache.clear();
         this.pendingContributions.clear();
         this.dirty = true;
@@ -689,6 +858,35 @@ public class ServerGoalService {
     public long getPlayerContribution(UUID uuid) {
         ContributorRecord rec = contributionsCache.get(uuid);
         return rec != null ? rec.amount : 0L;
+    }
+
+    public int getPlayerParticipatedGoalsCount(UUID uuid) {
+        int dbCount = db.execute(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT COUNT(*) FROM server_goal_contributions WHERE uuid = ? AND amount > 0")) {
+                ps.setString(1, uuid.toString());
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? rs.getInt(1) : 0;
+                }
+            }
+        });
+        // Include current goal if player contributed in memory and hasn't flushed to DB yet
+        if (pendingContributions.containsKey(uuid)) {
+            boolean alreadyInDb = db.execute(conn -> {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "SELECT 1 FROM server_goal_contributions WHERE goal_seq = ? AND uuid = ? AND amount > 0")) {
+                    ps.setLong(1, this.goalSeq);
+                    ps.setString(2, uuid.toString());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        return rs.next();
+                    }
+                }
+            });
+            if (!alreadyInDb) {
+                dbCount++;
+            }
+        }
+        return dbCount;
     }
 
     public void flushState() {

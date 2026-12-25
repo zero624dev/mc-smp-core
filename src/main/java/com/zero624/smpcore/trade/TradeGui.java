@@ -267,6 +267,7 @@ public class TradeGui extends SimpleGui {
         cachedBalance = economy.getBalance(player.getUUID());
 
         this.setSlot(1, new GuiElementBuilder(Items.PLAYER_HEAD)
+                .setProfile(player.getGameProfile())
                 .setName(Component.literal("📤 내가 줄 제안 (" + player.getName().getString() + ")")
                         .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("줄 골드: " + config.formatMoney(myGold)).withStyle(ChatFormatting.YELLOW))
@@ -274,6 +275,7 @@ public class TradeGui extends SimpleGui {
                         .withStyle(myReady ? ChatFormatting.GREEN : ChatFormatting.GRAY)));
 
         this.setSlot(7, new GuiElementBuilder(Items.PLAYER_HEAD)
+                .setProfile(other.getGameProfile())
                 .setName(Component.literal("📥 내가 받을 제안 (" + other.getName().getString() + ")")
                         .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("받을 골드: " + config.formatMoney(theirGold)).withStyle(ChatFormatting.YELLOW))
@@ -313,6 +315,7 @@ public class TradeGui extends SimpleGui {
             this.setSlot(i, border);
         }
         this.setSlot(1, new GuiElementBuilder(Items.PLAYER_HEAD)
+                .setProfile(player.getGameProfile())
                 .setName(Component.literal("📤 내가 줄 제안 (" + player.getName().getString() + ")")
                         .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("줄 골드: " + config.formatMoney(myGold)).withStyle(ChatFormatting.YELLOW))
@@ -328,6 +331,7 @@ public class TradeGui extends SimpleGui {
                 }));
 
         this.setSlot(7, new GuiElementBuilder(Items.PLAYER_HEAD)
+                .setProfile(other.getGameProfile())
                 .setName(Component.literal("📥 내가 받을 제안 (" + other.getName().getString() + ")")
                         .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("받을 골드: " + config.formatMoney(theirGold)).withStyle(ChatFormatting.YELLOW))

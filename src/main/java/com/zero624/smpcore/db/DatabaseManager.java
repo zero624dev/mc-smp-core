@@ -110,6 +110,14 @@ public class DatabaseManager implements AutoCloseable {
                 ON shop_volume_history (cycle_timestamp DESC);
                 """);
 
+            // Per-player /sellall hotbar protection preference (absent or 0 = protected, 1 = include hotbar/offhand)
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS shop_sellall_prefs (
+                    uuid TEXT PRIMARY KEY,
+                    include_hotbar INTEGER NOT NULL DEFAULT 0
+                );
+                """);
+
             // Persisted Keep-Inventory Ticket death snapshots (survives restarts/disconnects)
             stmt.execute("""
                 CREATE TABLE IF NOT EXISTS pending_keep_inv (

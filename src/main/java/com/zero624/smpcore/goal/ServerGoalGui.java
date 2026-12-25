@@ -287,6 +287,70 @@ public class ServerGoalGui extends SimpleGui {
                     MainMenuGui.openFor(player);
                 }));
 
+        // Goal Skip Vote button (slot 49 — active phase only)
+        if (goals.getPhase() == ServerGoalService.Phase.ACTIVE) {
+            int votes = goals.getSkipVoteCount();
+            int required = goals.getRequiredSkipVotes(player.level().getServer());
+            boolean voted = goals.hasVotedSkip(player.getUUID());
+            boolean blockedByProgress = goals.isSkipBlockedByProgress();
+            long cdLeft = goals.getSkipCooldownSecondsRemaining();
+
+            GuiElementBuilder skipBtn = new GuiElementBuilder(voted ? Items.SPECTRAL_ARROW : Items.ARROW)
+                    .setName(Component.literal("목표 건너뛰기 투표 (" + votes + "/" + required + "명)")
+                            .withStyle(voted ? ChatFormatting.GREEN : ChatFormatting.GOLD, ChatFormatting.BOLD));
+            if (blockedByProgress) {
+                skipBtn.addLoreLine(Component.literal("✖ 진행도가 50% 이상이라 건너뛸 수 없습니다.").withStyle(ChatFormatting.RED));
+            } else if (cdLeft > 0L) {
+                skipBtn.addLoreLine(Component.literal(String.format("⏱ 건너뛰기 쿨타임: %d분 %02d초 남음", cdLeft / 60, cdLeft % 60))
+                        .withStyle(ChatFormatting.YELLOW));
+            } else {
+                skipBtn.addLoreLine(Component.literal("접속자 과반 동의 시 즉시 새 목표로 교체됩니다. (/goal skip)")
+                        .withStyle(ChatFormatting.GRAY));
+                if (goal.mode() == ServerGoalType.Mode.GOLD_DONATION) {
+                    skipBtn.addLoreLine(Component.literal("※ 골드 기부 목표는 건너뛰기 시 기부금 전액 환불!")
+                            .withStyle(ChatFormatting.GREEN));
+                }
+                skipBtn.addLoreLine(Component.literal(voted ? "▶ 클릭하여 투표 취소" : "▶ 클릭하여 건너뛰기 투표")
+                        .withStyle(voted ? ChatFormatting.RED : ChatFormatting.YELLOW));
+            }
+            if (voted) skipBtn.glow();
+            skipBtn.setCallback(type -> {
+                if (!isNormalClick(type)) return;
+                ServerGoalService.SkipVoteResult res = goals.voteSkip(player, player.level().getServer());
+                switch (res.status()) {
+                    case VOTED -> {
+                        SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.6f, 1.2f);
+                        refreshHeaderAndFooter();
+                    }
+                    case UNVOTED -> {
+                        SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.6f, 0.8f);
+                        player.sendSystemMessage(Component.literal("[공동 목표] 건너뛰기 투표를 취소했습니다. ("
+                                + res.currentVotes() + "/" + res.requiredVotes() + "명)").withStyle(ChatFormatting.GRAY));
+                        refreshHeaderAndFooter();
+                    }
+                    case SKIPPED -> {
+                        SoundHelper.play(player, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.7f, 1.2f);
+                        refreshUi();
+                    }
+                    case PROGRESS_TOO_HIGH -> {
+                        SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
+                        player.sendSystemMessage(Component.literal("[공동 목표] 진행도가 50% 이상인 목표는 건너뛸 수 없습니다.")
+                                .withStyle(ChatFormatting.RED));
+                    }
+                    case COOLDOWN -> {
+                        SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
+                        player.sendSystemMessage(Component.literal(String.format(
+                                "[공동 목표] 건너뛰기 쿨타임이 남아 있습니다. (%d분 %02d초 후 가능)",
+                                res.cooldownSecs() / 60, res.cooldownSecs() % 60)).withStyle(ChatFormatting.RED));
+                    }
+                    case NOT_ACTIVE -> refreshUi();
+                }
+            });
+            this.setSlot(49, skipBtn);
+        } else {
+            this.setSlot(49, new GuiElementBuilder(Items.STAINED_GLASS_PANE.black()).setName(Component.empty()));
+        }
+
         // Bossbar mute toggle (slot 53)
         boolean muted = goals.isMuted(player.getUUID());
         GuiElementBuilder muteBtn = new GuiElementBuilder(muted ? Items.DYE.gray() : Items.BELL)

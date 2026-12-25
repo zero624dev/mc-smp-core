@@ -25,6 +25,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -38,6 +40,7 @@ public class DynamicShopService {
     private final Map<Item, ShopItemDef> byItem = new LinkedHashMap<>();
     private final Map<String, ShopItemDef> byId = new LinkedHashMap<>();
     private final Map<String, MarketPriceState> marketStates = new ConcurrentHashMap<>();
+    private final Set<UUID> sellAllIncludeHotbar = ConcurrentHashMap.newKeySet();
     private final AtomicLong marketVersion = new AtomicLong(0);
 
     private long ticksUntilNextCycle;
@@ -47,6 +50,10 @@ public class DynamicShopService {
     }
 
     public record SellResult(int itemsSold, long totalEarned) {}
+
+    public enum BuyBlockStatus { SUCCESS, INSUFFICIENT_FUNDS, INSUFFICIENT_SPACE }
+    public record BuyBlockResult(BuyBlockStatus status, int stacksBought, long totalCost, int availableStacks) {}
+    public record BuildingBlockOffer(Item item, String displayName, long stackPrice, int guiSlot) {}
 
     public DynamicShopService(DatabaseManager db, EconomyService economy, SmpConfig config) {
         this.db = db;
@@ -270,7 +277,131 @@ public class DynamicShopService {
 
         marketStates.clear();
         marketStates.putAll(staged);
+        loadSellAllPrefs();
         SmpCoreMod.LOGGER.info("Dynamic shop initialized with {} items.", catalog.size());
+    }
+
+    private void loadSellAllPrefs() {
+        sellAllIncludeHotbar.clear();
+        db.execute(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement("SELECT uuid FROM shop_sellall_prefs WHERE include_hotbar = 1");
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    sellAllIncludeHotbar.add(UUID.fromString(rs.getString("uuid")));
+                }
+            }
+            return null;
+        });
+    }
+
+    public boolean isSellAllHotbarProtected(UUID uuid) {
+        return !sellAllIncludeHotbar.contains(uuid);
+    }
+
+    public boolean toggleSellAllHotbarProtection(UUID uuid) {
+        boolean nowIncludeHotbar;
+        if (sellAllIncludeHotbar.contains(uuid)) {
+            sellAllIncludeHotbar.remove(uuid);
+            nowIncludeHotbar = false;
+        } else {
+            sellAllIncludeHotbar.add(uuid);
+            nowIncludeHotbar = true;
+        }
+        db.execute(conn -> {
+            if (nowIncludeHotbar) {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        INSERT INTO shop_sellall_prefs (uuid, include_hotbar) VALUES (?, 1)
+                        ON CONFLICT(uuid) DO UPDATE SET include_hotbar = 1
+                        """)) {
+                    ps.setString(1, uuid.toString());
+                    ps.executeUpdate();
+                }
+            } else {
+                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM shop_sellall_prefs WHERE uuid = ?")) {
+                    ps.setString(1, uuid.toString());
+                    ps.executeUpdate();
+                }
+            }
+            return null;
+        });
+        return !nowIncludeHotbar; // returns whether hotbar protection is now ON
+    }
+
+    public List<BuildingBlockOffer> getBuildingBlockOffers() {
+        long sand = Math.max(1L, config.shopSandStackPrice);
+        long gravel = Math.max(1L, config.shopGravelStackPrice);
+        long redSand = Math.max(1L, config.shopRedSandStackPrice);
+        long powder = Math.max(1L, config.shopConcretePowderStackPrice);
+        return List.of(
+                // Row 1: natural gravity blocks (centered at slots 11, 13, 15)
+                new BuildingBlockOffer(Items.SAND, "모래", sand, 11),
+                new BuildingBlockOffer(Items.GRAVEL, "자갈", gravel, 13),
+                new BuildingBlockOffer(Items.RED_SAND, "붉은 모래", redSand, 15),
+                // Row 2: Concrete Powder 8 colors (18..21, 23..26)
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.white(), "하얀색 콘크리트 가루", powder, 18),
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.orange(), "주황색 콘크리트 가루", powder, 19),
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.magenta(), "자홍색 콘크리트 가루", powder, 20),
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.lightBlue(), "하늘색 콘크리트 가루", powder, 21),
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.yellow(), "노란색 콘크리트 가루", powder, 23),
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.lime(), "연두색 콘크리트 가루", powder, 24),
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.pink(), "분홍색 콘크리트 가루", powder, 25),
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.gray(), "회색 콘크리트 가루", powder, 26),
+                // Row 3: Concrete Powder 8 colors (27..30, 32..35)
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.lightGray(), "회백색 콘크리트 가루", powder, 27),
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.cyan(), "청록색 콘크리트 가루", powder, 28),
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.purple(), "보라색 콘크리트 가루", powder, 29),
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.blue(), "파란색 콘크리트 가루", powder, 30),
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.brown(), "갈색 콘크리트 가루", powder, 32),
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.green(), "초록색 콘크리트 가루", powder, 33),
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.red(), "빨간색 콘크리트 가루", powder, 34),
+                new BuildingBlockOffer(Items.CONCRETE_POWDER.black(), "검은색 콘크리트 가루", powder, 35)
+        );
+    }
+
+    public int countAvailableStacksForItem(ServerPlayer player, Item item) {
+        Inventory inv = player.getInventory();
+        ItemStack template = new ItemStack(item);
+        int maxStack = template.getMaxStackSize();
+        int capacityItems = 0;
+        int mainSize = Math.min(Inventory.INVENTORY_SIZE, inv.getContainerSize());
+        for (int i = 0; i < mainSize; i++) {
+            ItemStack s = inv.getItem(i);
+            if (s.isEmpty()) {
+                capacityItems += maxStack;
+            } else if (ItemStack.isSameItemSameComponents(s, template) && s.getCount() < maxStack) {
+                capacityItems += (maxStack - s.getCount());
+            }
+        }
+        return capacityItems / maxStack;
+    }
+
+    public BuyBlockResult buyBuildingBlockStacks(ServerPlayer player, BuildingBlockOffer offer, int requestedStacks) {
+        int stacks = Math.max(1, requestedStacks);
+        int available = countAvailableStacksForItem(player, offer.item());
+        if (available < stacks) {
+            return new BuyBlockResult(BuyBlockStatus.INSUFFICIENT_SPACE, 0, 0L, available);
+        }
+        long totalCost;
+        try {
+            totalCost = Math.multiplyExact(offer.stackPrice(), stacks);
+        } catch (ArithmeticException e) {
+            return new BuyBlockResult(BuyBlockStatus.INSUFFICIENT_FUNDS, 0, Long.MAX_VALUE, available);
+        }
+        String itemKey = BuiltInRegistries.ITEM.getKey(offer.item()).getPath();
+        boolean paid = economy.withdraw(
+                player.getUUID(),
+                player.getName().getString(),
+                totalCost,
+                "SHOP_BUY_BLOCK:" + itemKey + "x" + (stacks * 64)
+        );
+        if (!paid) {
+            return new BuyBlockResult(BuyBlockStatus.INSUFFICIENT_FUNDS, 0, totalCost, available);
+        }
+        for (int i = 0; i < stacks; i++) {
+            ItemStack stack = new ItemStack(offer.item(), 64);
+            com.zero624.smpcore.item.SpecialItems.giveOrDrop(player, stack);
+        }
+        return new BuyBlockResult(BuyBlockStatus.SUCCESS, stacks, totalCost, available - stacks);
     }
 
     /**
@@ -529,10 +660,16 @@ public class DynamicShopService {
     }
 
     public SellResult estimateInventorySellAll(ServerPlayer player) {
+        return estimateInventorySellAll(player, !isSellAllHotbarProtected(player.getUUID()));
+    }
+
+    public SellResult estimateInventorySellAll(ServerPlayer player, boolean includeHotbar) {
         Inventory inv = player.getInventory();
+        int startSlot = includeHotbar ? 0 : Inventory.SELECTION_SIZE;
+        int endSlot = includeHotbar ? inv.getContainerSize() : Math.min(Inventory.INVENTORY_SIZE, inv.getContainerSize());
         int totalItems = 0;
         long totalEarned = 0L;
-        for (int i = 0; i < inv.getContainerSize(); i++) {
+        for (int i = startSlot; i < endSlot; i++) {
             ItemStack stack = inv.getItem(i);
             if (stack.isEmpty() || stack.isEnchanted()) {
                 continue;
@@ -554,12 +691,18 @@ public class DynamicShopService {
     }
 
     public SellResult sellAllFromInventory(ServerPlayer player) {
+        return sellAllFromInventory(player, !isSellAllHotbarProtected(player.getUUID()));
+    }
+
+    public SellResult sellAllFromInventory(ServerPlayer player, boolean includeHotbar) {
         Inventory inv = player.getInventory();
+        int startSlot = includeHotbar ? 0 : Inventory.SELECTION_SIZE;
+        int endSlot = includeHotbar ? inv.getContainerSize() : Math.min(Inventory.INVENTORY_SIZE, inv.getContainerSize());
         Map<ShopItemDef, Integer> soldMap = new LinkedHashMap<>();
         List<Integer> slotsToClear = new ArrayList<>();
         long totalEarned = 0L;
 
-        for (int i = 0; i < inv.getContainerSize(); i++) {
+        for (int i = startSlot; i < endSlot; i++) {
             ItemStack stack = inv.getItem(i);
             if (stack.isEmpty() || stack.isEnchanted()) {
                 continue;

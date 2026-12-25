@@ -458,6 +458,46 @@ public class QuestService {
         return new ClaimResult(true, finalGold, finalXp, triggerDailyBonus, bonusGold);
     }
 
+    public record QuestProfileSummary(int dailyClaimed, int shortClaimed, boolean dailyAllClearedToday) {}
+
+    public QuestProfileSummary getProfileSummary(UUID uuid) {
+        long now = Instant.now().getEpochSecond();
+        String today = currentDayKey();
+        boolean allClearedToday = hasClaimedDailyBonus(uuid, today);
+
+        Map<String, PlayerQuestSlot> cached = cache.get(uuid);
+        if (cached != null) {
+            int dailyClaimed = 0;
+            int shortClaimed = 0;
+            for (PlayerQuestSlot s : cached.values()) {
+                if (s.expiresAt > now && s.claimed) {
+                    if (s.slotType == QuestSlotType.DAILY) dailyClaimed++;
+                    else if (s.slotType == QuestSlotType.SHORT) shortClaimed++;
+                }
+            }
+            return new QuestProfileSummary(dailyClaimed, shortClaimed, allClearedToday);
+        }
+
+        return db.execute(conn -> {
+            int dailyClaimed = 0;
+            int shortClaimed = 0;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT slot_type, claimed, expires_at FROM player_quests WHERE uuid = ?")) {
+                ps.setString(1, uuid.toString());
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        if (rs.getLong("expires_at") > now && rs.getInt("claimed") == 1) {
+                            String st = rs.getString("slot_type");
+                            if (QuestSlotType.DAILY.name().equals(st)) dailyClaimed++;
+                            else if (QuestSlotType.SHORT.name().equals(st)) shortClaimed++;
+                        }
+                    }
+                }
+            }
+            return new QuestProfileSummary(dailyClaimed, shortClaimed, allClearedToday);
+        });
+    }
+
     private boolean hasClaimedDailyBonus(UUID uuid, String dayKey) {
         return db.execute(conn -> {
             try (PreparedStatement ps = conn.prepareStatement(

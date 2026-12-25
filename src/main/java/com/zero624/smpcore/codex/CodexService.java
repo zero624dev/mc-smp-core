@@ -381,6 +381,46 @@ public class CodexService {
         return count;
     }
 
+    public record CodexProfileSummary(int unlockedCount, int totalEntries, int completionPercent, int claimedMilestones) {}
+
+    public CodexProfileSummary getProfileSummary(UUID uuid) {
+        Set<String> unlocked = unlockedCache.get(uuid);
+        if (unlocked == null) {
+            unlocked = db.execute(conn -> {
+                Set<String> set = new HashSet<>();
+                try (PreparedStatement ps = conn.prepareStatement("SELECT entry_id FROM codex_entries WHERE uuid = ?")) {
+                    ps.setString(1, uuid.toString());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) set.add(rs.getString("entry_id"));
+                    }
+                }
+                return set;
+            });
+        }
+        int activeCount = 0;
+        for (CodexEntryDef def : entries) {
+            if (unlocked.contains(def.id())) activeCount++;
+        }
+        int total = entries.size();
+        int pct = total > 0 ? Math.max(0, Math.min(100, (int) Math.floor((activeCount * 100.0) / total))) : 0;
+
+        Set<String> claimed = claimedCache.get(uuid);
+        int claimedCount;
+        if (claimed != null) {
+            claimedCount = claimed.size();
+        } else {
+            claimedCount = db.execute(conn -> {
+                try (PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM codex_milestones WHERE uuid = ?")) {
+                    ps.setString(1, uuid.toString());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        return rs.next() ? rs.getInt(1) : 0;
+                    }
+                }
+            });
+        }
+        return new CodexProfileSummary(activeCount, total, pct, claimedCount);
+    }
+
     public int getTotalEntries() {
         return entries.size();
     }

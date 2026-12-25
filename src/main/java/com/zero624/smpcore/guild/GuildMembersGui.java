@@ -2,6 +2,7 @@ package com.zero624.smpcore.guild;
 
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
+import com.zero624.smpcore.menu.ProfileGui;
 import com.zero624.smpcore.util.SoundHelper;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
@@ -93,29 +94,53 @@ public class GuildMembersGui extends SimpleGui {
         List<GuildService.GuildMember> members = guilds.getMembers(guild.id);
         for (int i = 0; i < members.size() && i < 18; i++) {
             GuildService.GuildMember m = members.get(i);
-            boolean online = server != null && server.getPlayerList().getPlayer(m.uuid()) != null;
+            ServerPlayer onlinePlayer = server != null ? server.getPlayerList().getPlayer(m.uuid()) : null;
+            boolean online = onlinePlayer != null;
             boolean isSelf = m.uuid().equals(player.getUUID());
+            boolean canPromoteDemote = !isSelf && me.role() == GuildRole.LEADER;
+            boolean canKick = !isSelf && (me.role() == GuildRole.LEADER
+                    || (me.role() == GuildRole.OFFICER && m.role() == GuildRole.MEMBER));
 
-            GuiElementBuilder btn = new GuiElementBuilder(online ? Items.PLAYER_HEAD : Items.SKELETON_SKULL)
+            GuiElementBuilder btn = new GuiElementBuilder(Items.PLAYER_HEAD)
                     .setName(Component.literal("[" + m.role().label() + "] " + m.name())
                             .withStyle(m.role().color(), ChatFormatting.BOLD))
                     .addLoreLine(Component.literal(online ? "● 접속 중" : "○ 오프라인")
                             .withStyle(online ? ChatFormatting.GREEN : ChatFormatting.DARK_GRAY));
 
-            if (online) btn.glow();
+            if (onlinePlayer != null) {
+                btn.setProfile(onlinePlayer.getGameProfile());
+                btn.glow();
+            } else {
+                btn.setProfile(m.uuid());
+            }
 
-            if (!isSelf && me.role() == GuildRole.LEADER) {
+            if (canPromoteDemote) {
                 btn.addLoreLine(Component.literal(m.role() == GuildRole.OFFICER
                         ? "▶ 좌클릭: 길드원으로 강등"
                         : "▶ 좌클릭: 부길드장으로 임명").withStyle(ChatFormatting.AQUA));
+                btn.addLoreLine(Component.literal("▶ 우클릭: 프로필 보기 (/profile)").withStyle(ChatFormatting.YELLOW));
                 btn.addLoreLine(Component.literal("▶ Shift+우클릭: 길드에서 추방").withStyle(ChatFormatting.RED));
-            } else if (!isSelf && me.role() == GuildRole.OFFICER && m.role() == GuildRole.MEMBER) {
+            } else if (canKick) {
+                btn.addLoreLine(Component.literal("▶ 클릭: 프로필 보기 (/profile)").withStyle(ChatFormatting.YELLOW));
                 btn.addLoreLine(Component.literal("▶ Shift+우클릭: 길드에서 추방").withStyle(ChatFormatting.RED));
+            } else {
+                btn.addLoreLine(Component.literal("▶ 클릭: 프로필 보기 (/profile)").withStyle(ChatFormatting.YELLOW));
             }
 
             btn.setCallback(type -> {
-                if (!isNormalClick(type) || isSelf) return;
-                if (type == ClickType.MOUSE_LEFT && me.role() == GuildRole.LEADER) {
+                if (!isNormalClick(type)) return;
+                if (type == ClickType.MOUSE_RIGHT_SHIFT && canKick) {
+                    String err = guilds.kickMember(player, m.uuid());
+                    if (err != null) {
+                        SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
+                        player.sendSystemMessage(Component.literal("[길드] " + err).withStyle(ChatFormatting.RED));
+                    } else {
+                        SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.7f, 0.8f);
+                        refreshUi();
+                    }
+                    return;
+                }
+                if (type == ClickType.MOUSE_LEFT && canPromoteDemote) {
                     GuildRole nextRole = (m.role() == GuildRole.OFFICER) ? GuildRole.MEMBER : GuildRole.OFFICER;
                     String err = guilds.setMemberRole(player, m.uuid(), nextRole);
                     if (err != null) {
@@ -125,15 +150,11 @@ public class GuildMembersGui extends SimpleGui {
                         SoundHelper.play(player, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.6f, 1.2f);
                         refreshUi();
                     }
-                } else if (type == ClickType.MOUSE_RIGHT_SHIFT && me.role().canManageMembers()) {
-                    String err = guilds.kickMember(player, m.uuid());
-                    if (err != null) {
-                        SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
-                        player.sendSystemMessage(Component.literal("[길드] " + err).withStyle(ChatFormatting.RED));
-                    } else {
-                        SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.7f, 0.8f);
-                        refreshUi();
-                    }
+                    return;
+                }
+                if (type == ClickType.MOUSE_RIGHT || (!canPromoteDemote && type == ClickType.MOUSE_LEFT)) {
+                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
+                    ProfileGui.openFor(player, m.uuid(), m.name());
                 }
             });
             this.setSlot(9 + i, btn);

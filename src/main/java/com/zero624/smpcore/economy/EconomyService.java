@@ -181,6 +181,26 @@ public class EconomyService {
         });
     }
 
+    public BalanceEntry findAccountByName(String name) {
+        if (name == null || name.isBlank()) return null;
+        return db.execute(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT uuid, name, balance FROM accounts WHERE LOWER(name) = LOWER(?) ORDER BY updated_at DESC LIMIT 1")) {
+                ps.setString(1, name.trim());
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        return new BalanceEntry(
+                                UUID.fromString(rs.getString("uuid")),
+                                rs.getString("name"),
+                                rs.getLong("balance")
+                        );
+                    }
+                }
+            }
+            return null;
+        });
+    }
+
     private boolean accountExists(Connection conn, UUID uuid) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM accounts WHERE uuid = ?")) {
             ps.setString(1, uuid.toString());

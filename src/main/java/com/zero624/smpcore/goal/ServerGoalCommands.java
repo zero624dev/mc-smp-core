@@ -48,6 +48,51 @@ public final class ServerGoalCommands {
                                             .withStyle(muted ? ChatFormatting.GRAY : ChatFormatting.GREEN), false);
                                     return 1;
                                 }))
+                        .then(Commands.literal("skip")
+                                .executes(ctx -> {
+                                    ServerPlayer sp = ctx.getSource().getPlayerOrException();
+                                    if (sp.isSpectator()) {
+                                        ctx.getSource().sendFailure(Component.literal("[공동 목표] 관전자는 투표할 수 없습니다."));
+                                        return 0;
+                                    }
+                                    ServerGoalService.SkipVoteResult res = goals.voteSkip(sp, ctx.getSource().getServer());
+                                    switch (res.status()) {
+                                        case NOT_ACTIVE -> {
+                                            ctx.getSource().sendFailure(Component.literal("[공동 목표] 현재 진행 중인 공동 목표가 없습니다."));
+                                            return 0;
+                                        }
+                                        case PROGRESS_TOO_HIGH -> {
+                                            ctx.getSource().sendFailure(Component.literal("[공동 목표] 진행도가 50% 이상인 목표는 건너뛸 수 없습니다."));
+                                            return 0;
+                                        }
+                                        case COOLDOWN -> {
+                                            long mins = res.cooldownSecs() / 60;
+                                            long secs = res.cooldownSecs() % 60;
+                                            ctx.getSource().sendFailure(Component.literal(
+                                                    String.format("[공동 목표] 건너뛰기 쿨타임이 남아 있습니다. (%d분 %02d초 후 가능)", mins, secs)));
+                                            return 0;
+                                        }
+                                        case UNVOTED -> {
+                                            ctx.getSource().sendSuccess(() -> Component.literal("[공동 목표] 건너뛰기 투표를 취소했습니다. ("
+                                                    + res.currentVotes() + "/" + res.requiredVotes() + "명)")
+                                                    .withStyle(ChatFormatting.GRAY), false);
+                                            return 1;
+                                        }
+                                        case VOTED, SKIPPED -> {
+                                            return 1;
+                                        }
+                                    }
+                                    return 1;
+                                })
+                                .then(Commands.literal("force")
+                                        .requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
+                                        .executes(ctx -> {
+                                            if (!goals.forceSkip(ctx.getSource().getServer())) {
+                                                ctx.getSource().sendFailure(Component.literal("[공동 목표] 현재 진행 중인 공동 목표가 없습니다."));
+                                                return 0;
+                                            }
+                                            return 1;
+                                        })))
                         .then(Commands.literal("start")
                                 .requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
                                 .executes(ctx -> {

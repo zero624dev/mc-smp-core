@@ -22,6 +22,7 @@ import com.zero624.smpcore.goal.ServerGoalCommands;
 import com.zero624.smpcore.goal.ServerGoalService;
 import com.zero624.smpcore.guild.GuildCommands;
 import com.zero624.smpcore.guild.GuildService;
+import com.zero624.smpcore.item.CoordShareCommands;
 import com.zero624.smpcore.item.ShowItemCommands;
 import com.zero624.smpcore.item.SpecialItemHandlers;
 import com.zero624.smpcore.item.TicketCommands;
@@ -143,6 +144,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             TradeCommands.register(dispatcher, economyService, config);
             TicketCommands.register(dispatcher, economyService, config);
             ShowItemCommands.register(dispatcher);
+            CoordShareCommands.register(dispatcher);
             MenuCommands.register(dispatcher, config, economyService, dynamicShopService, challengeService,
                     codexService, stockService, auctionService, cosmeticService, serverGoalService, questService, guildService);
         });
@@ -197,6 +199,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             EnchantSecurityHelper.onPlayerDisconnect(id);
             XpMendingHandler.onPlayerDisconnect(id);
             ShowItemCommands.onPlayerDisconnect(id);
+            CoordShareCommands.onPlayerDisconnect(id);
         });
 
         // Unified server tick

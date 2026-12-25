@@ -52,6 +52,12 @@ public class SmpConfig {
     // Special Shop Items
     public long keepInvTicketPrice = 2000L;
 
+    // Building Block Buy Shop prices (per stack of 64)
+    public long shopSandStackPrice = 160L;
+    public long shopGravelStackPrice = 160L;
+    public long shopRedSandStackPrice = 200L;
+    public long shopConcretePowderStackPrice = 240L;
+
     // Stunt Challenge settings
     public int challengeMinPlayers = 4;
     public int challengeMinPlayersGathering = 6;
@@ -85,6 +91,7 @@ public class SmpConfig {
     public int serverGoalCooldownMinMinutes = 120; // 2 hours
     public int serverGoalCooldownMaxMinutes = 240; // 4 hours
     public int serverGoalBuffDurationMinutes = 90; // 1.5 hours reward buff
+    public int serverGoalSkipCooldownMinutes = 30; // Cooldown between successful skip votes
 
     // Rotating Personal Quest settings
     public int questShortMinMinutes = 60;  // 1 hour

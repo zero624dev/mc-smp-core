@@ -92,9 +92,11 @@ public class GuildRequestsGui extends SimpleGui {
             this.setSlot(13, new GuiElementBuilder(Items.PAPER)
                     .setName(Component.literal("대기 중인 가입 신청이 없습니다.").withStyle(ChatFormatting.GRAY)));
         } else {
+            var server = player.level().getServer();
             for (int i = 0; i < reqs.size() && i < 18; i++) {
                 GuildService.JoinRequest req = reqs.get(i);
-                this.setSlot(9 + i, new GuiElementBuilder(Items.PLAYER_HEAD)
+                ServerPlayer reqOnline = server != null ? server.getPlayerList().getPlayer(req.playerUuid()) : null;
+                GuiElementBuilder reqHead = new GuiElementBuilder(Items.PLAYER_HEAD)
                         .glow()
                         .setName(Component.literal(req.playerName()).withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
                         .addLoreLine(Component.literal("▶ 좌클릭: 가입 승인").withStyle(ChatFormatting.GREEN))
@@ -119,7 +121,13 @@ public class GuildRequestsGui extends SimpleGui {
                                         .withStyle(ChatFormatting.GRAY));
                                 refreshUi();
                             }
-                        }));
+                        });
+                if (reqOnline != null) {
+                    reqHead.setProfile(reqOnline.getGameProfile());
+                } else {
+                    reqHead.setProfile(req.playerUuid());
+                }
+                this.setSlot(9 + i, reqHead);
             }
         }
 

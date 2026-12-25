@@ -22,36 +22,46 @@ public final class ShopCommands {
             EconomyService economy,
             SmpConfig config
     ) {
-        // /shop -> open SGui dynamic shop
+        // /shop -> open SGui dynamic shop (plus /shop blocks, /shop buy)
         dispatcher.register(
                 Commands.literal("shop")
                         .executes(ctx -> {
                             ServerPlayer player = ctx.getSource().getPlayerOrException();
-                            ShopGui gui = new ShopGui(player, shop, economy, config, ShopCategory.FARMING);
-                            gui.open();
-                            return 1;
-                        })
-        );
-
-        // /sellall -> quick sell all shop items in inventory
-        dispatcher.register(
-                Commands.literal("sellall")
-                        .executes(ctx -> {
-                            ServerPlayer player = ctx.getSource().getPlayerOrException();
-                            DynamicShopService.SellResult res = shop.sellAllFromInventory(player);
-                            if (res.itemsSold() <= 0) {
-                                ctx.getSource().sendFailure(Component.literal("판매할 수 있는 상점 품목이 인벤토리에 없습니다."));
+                            if (!player.isAlive() || player.isSpectator()) {
+                                ctx.getSource().sendFailure(Component.literal("사망 또는 관전자 상태에서는 상점을 열 수 없습니다."));
                                 return 0;
                             }
-                            ctx.getSource().sendSuccess(() -> Component.literal("[상점] ")
-                                    .withStyle(ChatFormatting.GOLD)
-                                    .append(Component.literal("총 " + res.itemsSold() + "개 판매 완료! ")
-                                            .withStyle(ChatFormatting.GRAY))
-                                    .append(Component.literal("+" + config.formatMoney(res.totalEarned()))
-                                            .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD)),
-                                    false);
+                            new ShopGui(player, shop, economy, config, ShopCategory.FARMING).open();
                             return 1;
                         })
+                        .then(Commands.literal("blocks")
+                                .executes(ctx -> {
+                                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                    if (!player.isAlive() || player.isSpectator()) {
+                                        ctx.getSource().sendFailure(Component.literal("사망 또는 관전자 상태에서는 상점을 열 수 없습니다."));
+                                        return 0;
+                                    }
+                                    new ShopGui(player, shop, economy, config, ShopCategory.FARMING, ShopGui.TabMode.BUILDING_BLOCKS).open();
+                                    return 1;
+                                }))
+                        .then(Commands.literal("buy")
+                                .executes(ctx -> {
+                                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                    if (!player.isAlive() || player.isSpectator()) {
+                                        ctx.getSource().sendFailure(Component.literal("사망 또는 관전자 상태에서는 상점을 열 수 없습니다."));
+                                        return 0;
+                                    }
+                                    new ShopGui(player, shop, economy, config, ShopCategory.FARMING, ShopGui.TabMode.BUILDING_BLOCKS).open();
+                                    return 1;
+                                }))
+        );
+
+        // /sellall [all] -> quick sell shop items in inventory (respects hotbar protection by default)
+        dispatcher.register(
+                Commands.literal("sellall")
+                        .executes(ctx -> executeSellAll(ctx.getSource(), shop, config, false))
+                        .then(Commands.literal("all")
+                                .executes(ctx -> executeSellAll(ctx.getSource(), shop, config, true)))
         );
 
         // /market -> show specialties & timer; /market refresh (OP)
@@ -84,5 +94,33 @@ public final class ShopCommands {
                                     return 1;
                                 }))
         );
+    }
+
+    private static int executeSellAll(
+            CommandSourceStack source,
+            DynamicShopService shop,
+            SmpConfig config,
+            boolean forceIncludeHotbar
+    ) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayer player = source.getPlayerOrException();
+        boolean includeHotbar = forceIncludeHotbar || !shop.isSellAllHotbarProtected(player.getUUID());
+        DynamicShopService.SellResult res = shop.sellAllFromInventory(player, includeHotbar);
+        if (res.itemsSold() <= 0) {
+            if (!includeHotbar && shop.estimateInventorySellAll(player, true).itemsSold() > 0) {
+                source.sendFailure(Component.literal("가방에 판매할 품목이 없습니다. (핫바·보조손 품목은 보호됨 — 함께 팔려면 /sellall all)"));
+            } else {
+                source.sendFailure(Component.literal("판매할 수 있는 상점 품목이 인벤토리에 없습니다."));
+            }
+            return 0;
+        }
+        String suffix = includeHotbar ? "" : " (핫바 보호)";
+        source.sendSuccess(() -> Component.literal("[상점] ")
+                .withStyle(ChatFormatting.GOLD)
+                .append(Component.literal("총 " + res.itemsSold() + "개 판매 완료" + suffix + "! ")
+                        .withStyle(ChatFormatting.GRAY))
+                .append(Component.literal("+" + config.formatMoney(res.totalEarned()))
+                        .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD)),
+                false);
+        return 1;
     }
 }

@@ -334,6 +334,13 @@ public final class GuildCommands {
                                     return 1;
                                 }))
                         .then(Commands.literal("chat")
+                                .then(Commands.literal("here")
+                                        .executes(ctx -> com.zero624.smpcore.item.CoordShareCommands.executeGuildShare(
+                                                ctx.getSource().getPlayerOrException(), null, guilds))
+                                        .then(Commands.argument("memo", StringArgument.greedyString())
+                                                .executes(ctx -> com.zero624.smpcore.item.CoordShareCommands.executeGuildShare(
+                                                        ctx.getSource().getPlayerOrException(),
+                                                        StringArgument.getString(ctx, "memo"), guilds))))
                                 .then(Commands.argument("message", StringArgument.greedyString())
                                         .executes(ctx -> {
                                             ServerPlayer sp = ctx.getSource().getPlayerOrException();
@@ -354,6 +361,13 @@ public final class GuildCommands {
         }).redirect(main));
 
         dispatcher.register(Commands.literal("gc")
+                .then(Commands.literal("here")
+                        .executes(ctx -> com.zero624.smpcore.item.CoordShareCommands.executeGuildShare(
+                                ctx.getSource().getPlayerOrException(), null, guilds))
+                        .then(Commands.argument("memo", StringArgument.greedyString())
+                                .executes(ctx -> com.zero624.smpcore.item.CoordShareCommands.executeGuildShare(
+                                        ctx.getSource().getPlayerOrException(),
+                                        StringArgument.getString(ctx, "memo"), guilds))))
                 .then(Commands.argument("message", StringArgument.greedyString())
                         .executes(ctx -> {
                             ServerPlayer sp = ctx.getSource().getPlayerOrException();

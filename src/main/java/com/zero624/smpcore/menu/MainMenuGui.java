@@ -183,7 +183,13 @@ public class MainMenuGui extends SimpleGui {
                 .addLoreLine(Component.literal("보유 골드: " + config.formatMoney(cachedBalance)).withStyle(ChatFormatting.YELLOW))
                 .addLoreLine(Component.literal("주식 평가액: " + config.formatMoney(cachedStockVal)).withStyle(ChatFormatting.AQUA))
                 .addLoreLine(Component.literal("소속 길드: " + guildText).withStyle(ChatFormatting.DARK_AQUA))
-                .addLoreLine(Component.literal("도감 달성률: " + codexPct + "%").withStyle(ChatFormatting.GREEN)));
+                .addLoreLine(Component.literal("도감 달성률: " + codexPct + "%").withStyle(ChatFormatting.GREEN))
+                .addLoreLine(Component.literal("▶ 클릭하여 내 상세 프로필 보기 (/profile)").withStyle(ChatFormatting.WHITE))
+                .setCallback(type -> {
+                    if (!isNormalClick(type)) return;
+                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
+                    ProfileGui.openFor(player, player.getUUID(), player.getName().getString());
+                }));
 
         GuiElementBuilder ahBtn = new GuiElementBuilder(Items.CHEST)
                 .setName(Component.literal("유저 간 거래소").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
@@ -387,16 +393,21 @@ public class MainMenuGui extends SimpleGui {
 
     private void updateSellAllSlot() {
         boolean confirming = sellAllConfirmUntilMs > System.currentTimeMillis();
+        boolean hotbarProtected = shop.isSellAllHotbarProtected(player.getUUID());
         GuiElementBuilder btn = new GuiElementBuilder(confirming ? Items.CONCRETE.lime() : Items.HOPPER)
                 .setName(Component.literal(confirming ? "⚠ 한 번 더 클릭하여 일괄 판매 확정!" : "인벤토리 일괄 판매")
                         .withStyle(confirming ? ChatFormatting.GREEN : ChatFormatting.YELLOW, ChatFormatting.BOLD));
         if (confirming) {
             btn.addLoreLine(Component.literal("예상 판매: " + sellAllPreviewItems + "개 (+" + config.formatMoney(sellAllPreviewGold) + ")")
                     .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD));
-            btn.addLoreLine(Component.literal("핫바·보조손의 상점 품목도 함께 판매됩니다! (5초 내 클릭)")
-                    .withStyle(ChatFormatting.RED));
+            btn.addLoreLine(Component.literal(hotbarProtected
+                    ? "핫바·보조손은 안전하게 보호됩니다! (5초 내 클릭)"
+                    : "핫바·보조손의 상점 품목도 함께 판매됩니다! (5초 내 클릭)")
+                    .withStyle(hotbarProtected ? ChatFormatting.AQUA : ChatFormatting.RED));
         } else {
-            btn.addLoreLine(Component.literal("상점 품목 전체를 한 번에 판매 (/sellall)").withStyle(ChatFormatting.GRAY));
+            btn.addLoreLine(Component.literal(hotbarProtected
+                    ? "가방(핫바·보조손 제외)의 상점 품목 일괄 판매 (/sellall)"
+                    : "인벤토리 전체(핫바 포함) 상점 품목 일괄 판매 (/sellall)").withStyle(ChatFormatting.GRAY));
         }
         btn.addLoreLine(Component.literal("(특상품/황금 작물 배율 자동 적용 / 2회 클릭 확인)").withStyle(ChatFormatting.GOLD))
                 .setCallback(type -> {
@@ -406,7 +417,10 @@ public class MainMenuGui extends SimpleGui {
                         DynamicShopService.SellResult preview = shop.estimateInventorySellAll(player);
                         if (preview.itemsSold() <= 0) {
                             SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
-                            player.sendSystemMessage(Component.literal("[상점] 판매할 수 있는 품목이 인벤토리에 없습니다.")
+                            boolean hasInHotbar = hotbarProtected && shop.estimateInventorySellAll(player, true).itemsSold() > 0;
+                            player.sendSystemMessage(Component.literal(hasInHotbar
+                                    ? "[상점] 가방에 판매할 품목이 없습니다. (핫바 품목은 보호됨 — /sellall all)"
+                                    : "[상점] 판매할 수 있는 품목이 인벤토리에 없습니다.")
                                     .withStyle(ChatFormatting.RED));
                             return;
                         }
@@ -446,28 +460,28 @@ public class MainMenuGui extends SimpleGui {
         this.setSlot(11, btn);
     }
 
-    private void updateChallengeMuteSlot() {
-        boolean muted = challenges.isMuted(player.getUUID());
-        GuiElementBuilder btn = new GuiElementBuilder(muted ? Items.DYE.gray() : Items.BELL)
-                .setName(Component.literal("챌린지 알림: ")
-                        .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD)
-                        .append(Component.literal(muted ? "OFF" : "ON")
-                                .withStyle(muted ? ChatFormatting.RED : ChatFormatting.GREEN, ChatFormatting.BOLD)))
-                .addLoreLine(Component.literal(muted
-                        ? "현재 보스바 및 채팅 알림 숨김 상태 (/challenge mute)"
-                        : "현재 보스바 및 채팅 알림 표시 중 (/challenge mute)").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal(muted ? "▶ 클릭하여 다시 켜기 (ON)" : "▶ 클릭하여 숨기기 (OFF)")
-                        .withStyle(muted ? ChatFormatting.GREEN : ChatFormatting.RED))
-                .setCallback(() -> {
-                    boolean nowMuted = challenges.toggleMute(player);
-                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.6f, nowMuted ? 0.8f : 1.2f);
-                    player.sendSystemMessage(Component.literal(nowMuted
-                            ? "[챌린지] 알림 및 보스바를 숨겼습니다."
-                            : "[챌린지] 알림 및 보스바를 다시 표시합니다.")
-                            .withStyle(nowMuted ? ChatFormatting.GRAY : ChatFormatting.GREEN));
-                    updateChallengeMuteSlot();
+    private void updateNotificationSettingsSlot() {
+        boolean chOn = challenges == null || !challenges.isMuted(player.getUUID());
+        boolean stOn = stocks == null || !stocks.isNewsMuted(player.getUUID());
+        boolean glOn = serverGoals == null || !serverGoals.isMuted(player.getUUID());
+        int onCount = (chOn ? 1 : 0) + (stOn ? 1 : 0) + (glOn ? 1 : 0);
+
+        GuiElementBuilder btn = new GuiElementBuilder(onCount > 0 ? Items.BELL : Items.DYE.gray())
+                .setName(Component.literal("알림 · 보스바 설정 (" + onCount + "/3 ON)")
+                        .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
+                .addLoreLine(Component.literal("• 스턴트 챌린지: ").withStyle(ChatFormatting.GRAY)
+                        .append(Component.literal(chOn ? "ON" : "OFF").withStyle(chOn ? ChatFormatting.GREEN : ChatFormatting.RED, ChatFormatting.BOLD)))
+                .addLoreLine(Component.literal("• 증시 속보 알림: ").withStyle(ChatFormatting.GRAY)
+                        .append(Component.literal(stOn ? "ON" : "OFF").withStyle(stOn ? ChatFormatting.GREEN : ChatFormatting.RED, ChatFormatting.BOLD)))
+                .addLoreLine(Component.literal("• 공동 목표 보스바: ").withStyle(ChatFormatting.GRAY)
+                        .append(Component.literal(glOn ? "ON" : "OFF").withStyle(glOn ? ChatFormatting.GREEN : ChatFormatting.RED, ChatFormatting.BOLD)))
+                .addLoreLine(Component.literal("▶ 클릭하여 통합 알림 설정 열기 (/notify)").withStyle(ChatFormatting.WHITE))
+                .setCallback(type -> {
+                    if (!isNormalClick(type)) return;
+                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
+                    new NotificationSettingsGui(player, challenges, stocks, serverGoals).open();
                 });
-        if (!muted) btn.glow();
+        if (onCount > 0) btn.glow();
         this.setSlot(24, btn);
     }
 
@@ -532,7 +546,7 @@ public class MainMenuGui extends SimpleGui {
 
         updateDynamicSlots();
         updateSellAllSlot();
-        updateChallengeMuteSlot();
+        updateNotificationSettingsSlot();
 
         // Close button (slot 8)
         this.setSlot(8, new GuiElementBuilder(Items.BARRIER)

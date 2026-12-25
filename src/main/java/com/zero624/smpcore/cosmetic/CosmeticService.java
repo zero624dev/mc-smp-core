@@ -353,6 +353,46 @@ public class CosmeticService {
         }
     }
 
+    public record CosmeticProfileSummary(int ownedCount, int totalCount, EquippedLoadout equipped) {}
+
+    public CosmeticProfileSummary getProfileSummary(UUID uuid) {
+        Set<String> cachedOwned = ownedCache.get(uuid);
+        int ownedCount;
+        if (cachedOwned != null) {
+            ownedCount = cachedOwned.size();
+        } else {
+            ownedCount = db.execute(conn -> {
+                try (PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM player_cosmetics WHERE uuid = ?")) {
+                    ps.setString(1, uuid.toString());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        return rs.next() ? rs.getInt(1) : 0;
+                    }
+                }
+            });
+        }
+        EquippedLoadout eq = equippedCache.get(uuid);
+        if (eq == null) {
+            eq = db.execute(conn -> {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "SELECT title_id, name_color_id, trail_id, trail_enabled FROM player_cosmetic_equipped WHERE uuid = ?")) {
+                    ps.setString(1, uuid.toString());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) {
+                            return new EquippedLoadout(
+                                    rs.getString("title_id"),
+                                    rs.getString("name_color_id"),
+                                    rs.getString("trail_id"),
+                                    rs.getInt("trail_enabled") == 1
+                            );
+                        }
+                    }
+                }
+                return EquippedLoadout.EMPTY;
+            });
+        }
+        return new CosmeticProfileSummary(ownedCount, CosmeticDef.all().size(), eq);
+    }
+
     public SmpConfig getConfig() {
         return config;
     }

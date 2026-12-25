@@ -20,6 +20,9 @@ import java.util.List;
 import java.util.Map;
 
 public class StockGui extends SimpleGui {
+    private static final long CONFIRM_WINDOW_MS = 5000L;
+    private static final long CONFIRM_DEBOUNCE_MS = 350L;
+
     private final StockService stocks;
     private final EconomyService economy;
     private final SmpConfig config;
@@ -31,6 +34,9 @@ public class StockGui extends SimpleGui {
     private Map<String, StockService.Holding> cachedHoldings = Map.of();
     private int tickCounter = 0;
     private long lastTradeClickMs = 0L;
+    private String confirmSellAllSymbol = null;
+    private long confirmSellAllArmedAtMs = 0L;
+    private long confirmSellAllUntilMs = 0L;
 
     public StockGui(ServerPlayer player, StockService stocks, EconomyService economy, SmpConfig config) {
         super(MenuType.GENERIC_9x4, player, false);
@@ -79,12 +85,24 @@ public class StockGui extends SimpleGui {
         return super.onAnyClick(index, type, action);
     }
 
+    private void clearSellAllConfirm() {
+        confirmSellAllSymbol = null;
+        confirmSellAllArmedAtMs = 0L;
+        confirmSellAllUntilMs = 0L;
+    }
+
     @Override
     public void onTick() {
         tickCounter++;
+        if (confirmSellAllSymbol != null && System.currentTimeMillis() > confirmSellAllUntilMs) {
+            clearSellAllConfirm();
+            refreshUi(false);
+            return;
+        }
         long currentVer = stocks.getMarketVersion();
         if (currentVer != lastMarketVersion) {
             lastMarketVersion = currentVer;
+            clearSellAllConfirm();
             refreshCache();
             refreshUi(false);
             return;
@@ -220,10 +238,11 @@ public class StockGui extends SimpleGui {
             if (heldInMode > 0) {
                 tab.addLoreLine(Component.literal("★ 보유 종목: " + heldInMode + "종").withStyle(ChatFormatting.AQUA));
             }
-            tab.setCallback(type -> {
+                    tab.setCallback(type -> {
                         if (!isNormalClick(type)) return;
                         if (this.currentMode != mode) {
                             this.currentMode = mode;
+                            clearSellAllConfirm();
                             SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
                             refreshUi(true);
                         }
@@ -272,9 +291,13 @@ public class StockGui extends SimpleGui {
             double pct = st.changePercent();
 
             String displayName = def.name() + (currentMode == StockProductMode.NORMAL ? "" : " " + currentMode.label());
-            GuiElementBuilder el = new GuiElementBuilder(def.icon())
-                    .setName(Component.literal("[" + sym + "] " + displayName)
-                            .withStyle(currentMode.color(), ChatFormatting.BOLD))
+            boolean confirmingSellAll = sym.equals(confirmSellAllSymbol)
+                    && System.currentTimeMillis() <= confirmSellAllUntilMs
+                    && h != null && h.shares() > 0;
+            GuiElementBuilder el = new GuiElementBuilder(confirmingSellAll ? Items.CONCRETE.red() : def.icon())
+                    .setName(confirmingSellAll
+                            ? Component.literal("⚠ 한 번 더 Shift+우클릭하여 전량 매도!").withStyle(ChatFormatting.RED, ChatFormatting.BOLD)
+                            : Component.literal("[" + sym + "] " + displayName).withStyle(currentMode.color(), ChatFormatting.BOLD))
                     .addLoreLine(Component.literal("현재 주가: " + config.formatMoney(st.currentPrice()))
                             .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD));
 
@@ -357,11 +380,29 @@ public class StockGui extends SimpleGui {
             }
 
             el.addLoreLine(Component.empty());
-            el.addLoreLine(Component.literal(allInBuyMode
-                    ? "좌클릭: ★ 풀매수 (보유 골드 최대 수량)"
-                    : "좌클릭: 1주 매수 | Shift+좌클릭: 10주 매수")
-                    .withStyle(allInBuyMode ? ChatFormatting.GOLD : ChatFormatting.GREEN));
-            el.addLoreLine(Component.literal("우클릭: 1주 매도 | Shift+우클릭: 전량 매도").withStyle(ChatFormatting.RED));
+            if (confirmingSellAll) {
+                double feeRate = stocks.getSellFeeRate(currentMode);
+                long grossEst;
+                try {
+                    grossEst = Math.multiplyExact(st.currentPrice(), h.shares());
+                } catch (ArithmeticException e) {
+                    grossEst = Long.MAX_VALUE;
+                }
+                long feeEst = grossEst == Long.MAX_VALUE ? 0L : Math.round(grossEst * feeRate);
+                long netEst = grossEst == Long.MAX_VALUE ? Long.MAX_VALUE : Math.max(0L, grossEst - feeEst);
+                el.addLoreLine(Component.literal(String.format("전량 매도: %,d주 → 예상 수령 +%s (수수료 %s)",
+                                h.shares(), config.formatMoney(netEst), formatPercent(feeRate * 100.0)))
+                        .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD));
+                el.addLoreLine(Component.literal("⚠ 5초 내 Shift+우클릭으로 전량 매도 확정!")
+                        .withStyle(ChatFormatting.RED, ChatFormatting.BOLD));
+            } else {
+                el.addLoreLine(Component.literal(allInBuyMode
+                        ? "좌클릭: ★ 풀매수 (보유 골드 최대 수량)"
+                        : "좌클릭: 1주 매수 | Shift+좌클릭: 10주 매수")
+                        .withStyle(allInBuyMode ? ChatFormatting.GOLD : ChatFormatting.GREEN));
+                el.addLoreLine(Component.literal("우클릭: 1주 매도 | Shift+우클릭: 전량 매도 (2회 확인)")
+                        .withStyle(ChatFormatting.RED));
+            }
 
             StockProductMode selectedMode = currentMode;
             el.setCallback(type -> {
@@ -374,6 +415,7 @@ public class StockGui extends SimpleGui {
                 // Always read LIVE state so an open GUI never trades on a stale price
                 StockService.StockState liveSt = stocks.getState(def, selectedMode);
                 if (type.isLeft) {
+                    clearSellAllConfirm();
                     long qty;
                     if (allInBuyMode) {
                         long unitPrice = Math.max(1L, liveSt.currentPrice());
@@ -422,6 +464,28 @@ public class StockGui extends SimpleGui {
                         }
                     }
                 } else if (type.isRight) {
+                    if (type.shift) {
+                        StockService.Holding liveH = stocks.getHoldings(player.getUUID()).get(sym);
+                        if (liveH == null || liveH.shares() <= 0) {
+                            clearSellAllConfirm();
+                            SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
+                            return;
+                        }
+                        if (liveH.shares() > 1) {
+                            if (!sym.equals(confirmSellAllSymbol) || confirmSellAllUntilMs <= nowMs) {
+                                confirmSellAllSymbol = sym;
+                                confirmSellAllArmedAtMs = nowMs;
+                                confirmSellAllUntilMs = nowMs + CONFIRM_WINDOW_MS;
+                                SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.6f, 1.2f);
+                                refreshUi(false);
+                                return;
+                            }
+                            if (nowMs - confirmSellAllArmedAtMs < CONFIRM_DEBOUNCE_MS) {
+                                return;
+                            }
+                        }
+                    }
+                    clearSellAllConfirm();
                     long qty = type.shift ? Long.MAX_VALUE : 1L;
                     StockService.SellStockResult res;
                     try {

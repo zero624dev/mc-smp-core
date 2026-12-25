@@ -20,11 +20,17 @@ import java.time.Instant;
 import java.util.List;
 
 public class QuestGui extends SimpleGui {
+    private static final long CONFIRM_WINDOW_MS = 5000L;
+    private static final long CONFIRM_DEBOUNCE_MS = 350L;
+
     private final QuestService quests;
     private final EconomyService economy;
     private final SmpConfig config;
     private int tickCounter = 0;
     private boolean titleInitialized = false;
+    private String confirmRerollKey = null;
+    private long confirmRerollArmedAtMs = 0L;
+    private long confirmRerollUntilMs = 0L;
 
     public QuestGui(ServerPlayer player, QuestService quests, EconomyService economy, SmpConfig config) {
         super(MenuType.GENERIC_9x5, player, false);
@@ -60,6 +66,13 @@ public class QuestGui extends SimpleGui {
     @Override
     public void onTick() {
         tickCounter++;
+        if (confirmRerollKey != null && System.currentTimeMillis() > confirmRerollUntilMs) {
+            confirmRerollKey = null;
+            confirmRerollArmedAtMs = 0L;
+            confirmRerollUntilMs = 0L;
+            refreshUi();
+            return;
+        }
         if (tickCounter % 40 == 0) {
             refreshUi();
         }
@@ -170,15 +183,22 @@ public class QuestGui extends SimpleGui {
     private void renderQuestSlot(int guiSlot, QuestService.PlayerQuestSlot slot, double buffMult) {
         int pct = slot.target > 0 ? (int) Math.min(100L, Math.round((slot.progress * 100.0) / slot.target)) : 100;
         long displayGold = Math.round(slot.rewardGold * buffMult);
+        String rerollKey = slot.slotType.name() + ":" + slot.slotIndex + ":" + slot.def.id();
+        boolean confirmingReroll = !slot.claimed && !slot.isClaimable() && !slot.rerolled
+                && rerollKey.equals(confirmRerollKey)
+                && System.currentTimeMillis() <= confirmRerollUntilMs;
 
         net.minecraft.world.item.Item icon = slot.claimed
                 ? Items.STAINED_GLASS_PANE.lime()
-                : (slot.isClaimable() ? Items.CHEST_MINECART : slot.def.icon());
+                : (slot.isClaimable()
+                        ? Items.CHEST_MINECART
+                        : (confirmingReroll ? Items.CONCRETE.orange() : slot.def.icon()));
 
         GuiElementBuilder btn = new GuiElementBuilder(icon)
-                .setName(Component.literal(slot.def.title())
+                .setName(Component.literal(confirmingReroll ? "⚠ 한 번 더 우클릭하여 퀘스트 교체!" : slot.def.title())
                         .withStyle(slot.claimed ? ChatFormatting.GRAY
-                                : (slot.isClaimable() ? ChatFormatting.GREEN : ChatFormatting.GOLD), ChatFormatting.BOLD))
+                                : (slot.isClaimable() ? ChatFormatting.GREEN
+                                        : (confirmingReroll ? ChatFormatting.YELLOW : ChatFormatting.GOLD)), ChatFormatting.BOLD))
                 .addLoreLine(Component.literal(slot.def.description()).withStyle(ChatFormatting.WHITE))
                 .addLoreLine(Component.literal(String.format("진행도: %,d / %,d%s (%d%%)",
                         slot.progress, slot.target, slot.def.unit(), pct))
@@ -196,8 +216,13 @@ public class QuestGui extends SimpleGui {
         } else {
             long rerollCost = slot.slotType == QuestSlotType.SHORT
                     ? config.questShortRerollCost : config.questDailyRerollCost;
-            if (!slot.rerolled) {
-                btn.addLoreLine(Component.literal("▶ 우클릭: 다른 퀘스트로 교체 (-" + config.formatMoney(rerollCost) + ")")
+            if (confirmingReroll) {
+                btn.glow();
+                btn.addLoreLine(Component.literal("⚠ 교체 비용: -" + config.formatMoney(rerollCost)
+                        + " | 진행도(" + pct + "%) 초기화! (5초 내 우클릭)")
+                        .withStyle(ChatFormatting.RED, ChatFormatting.BOLD));
+            } else if (!slot.rerolled) {
+                btn.addLoreLine(Component.literal("▶ 우클릭: 다른 퀘스트로 교체 (-" + config.formatMoney(rerollCost) + " / 2회 확인)")
                         .withStyle(ChatFormatting.GRAY));
             } else {
                 btn.addLoreLine(Component.literal("(이미 교체된 슬롯입니다)").withStyle(ChatFormatting.DARK_GRAY));
@@ -207,6 +232,9 @@ public class QuestGui extends SimpleGui {
         btn.setCallback(type -> {
             if (!isNormalClick(type)) return;
             if (slot.isClaimable()) {
+                confirmRerollKey = null;
+                confirmRerollArmedAtMs = 0L;
+                confirmRerollUntilMs = 0L;
                 QuestService.ClaimResult res = quests.claimReward(player, slot.slotType, slot.slotIndex, slot.def.id());
                 if (res.success()) {
                     SoundHelper.play(player, SoundEvents.PLAYER_LEVELUP, 0.8f, 1.25f);
@@ -228,6 +256,34 @@ public class QuestGui extends SimpleGui {
                     refreshUi();
                 }
             } else if (!slot.claimed && (type == ClickType.MOUSE_RIGHT || type == ClickType.MOUSE_RIGHT_SHIFT)) {
+                if (slot.rerolled) {
+                    SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
+                    player.sendSystemMessage(Component.literal("[퀘스트] 이 슬롯은 이번 주기에 이미 교체했습니다!").withStyle(ChatFormatting.RED));
+                    return;
+                }
+                long rerollCost = slot.slotType == QuestSlotType.SHORT
+                        ? config.questShortRerollCost : config.questDailyRerollCost;
+                long now = System.currentTimeMillis();
+                if (!rerollKey.equals(confirmRerollKey) || confirmRerollUntilMs <= now) {
+                    if (economy.getBalance(player.getUUID()) < rerollCost) {
+                        SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
+                        player.sendSystemMessage(Component.literal("[퀘스트] 교체 비용이 부족합니다! (필요: "
+                                + config.formatMoney(rerollCost) + ")").withStyle(ChatFormatting.RED));
+                        return;
+                    }
+                    confirmRerollKey = rerollKey;
+                    confirmRerollArmedAtMs = now;
+                    confirmRerollUntilMs = now + CONFIRM_WINDOW_MS;
+                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.6f, 1.2f);
+                    refreshUi();
+                    return;
+                }
+                if (now - confirmRerollArmedAtMs < CONFIRM_DEBOUNCE_MS) {
+                    return;
+                }
+                confirmRerollKey = null;
+                confirmRerollArmedAtMs = 0L;
+                confirmRerollUntilMs = 0L;
                 QuestService.RerollStatus st = quests.rerollQuest(player, slot.slotType, slot.slotIndex, slot.def.id());
                 if (st == QuestService.RerollStatus.SUCCESS) {
                     SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.7f, 1.2f);
