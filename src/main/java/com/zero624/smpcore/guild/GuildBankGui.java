@@ -2,6 +2,7 @@ package com.zero624.smpcore.guild;
 
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
+import com.zero624.smpcore.util.GuiStyle;
 import com.zero624.smpcore.util.SoundHelper;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
@@ -63,20 +64,14 @@ public class GuildBankGui extends SimpleGui {
 
         if (!titleInitialized) {
             titleInitialized = true;
-            this.setTitle(Component.literal("[" + guild.tag + "] 길드 공용 은행")
-                    .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
+            this.setTitle(GuiStyle.title("[" + guild.tag + "] 길드 공용 은행", ChatFormatting.GOLD));
         }
 
         for (int i = 0; i < 36; i++) {
             this.clearSlot(i);
         }
 
-        GuiElementBuilder filler = new GuiElementBuilder(Items.STAINED_GLASS_PANE.black())
-                .setName(Component.empty());
-        for (int i = 0; i < 9; i++) {
-            this.setSlot(i, filler);
-            this.setSlot(27 + i, filler);
-        }
+        GuiStyle.fillHeaderAndFooter(this, 4);
 
         long personalBal = economy.getBalance(player.getUUID());
         boolean canWithdraw = guilds.canWithdrawBank(guild, me);
@@ -106,9 +101,7 @@ public class GuildBankGui extends SimpleGui {
         this.setSlot(6, logBtn);
 
         // Close (slot 8)
-        this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
-                .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(() -> this.close()));
+        this.setSlot(8, GuiStyle.closeButton(this));
 
         // Row 1: Deposit buttons (slots 10, 12, 14, 16)
         placeDepositBtn(10, 1_000L, Items.GOLD_NUGGET);
@@ -123,21 +116,35 @@ public class GuildBankGui extends SimpleGui {
         placeWithdrawBtn(25, 100_000L, canWithdraw);
 
         // Back (slot 27)
-        this.setSlot(27, new GuiElementBuilder(Items.ARROW)
-                .setName(Component.literal("← 길드 메인으로 돌아가기").withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
-                .setCallback(() -> {
-                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                    new GuildGui(player, guilds, economy, config).open();
-                }));
+        this.setSlot(27, GuiStyle.backButton(player, "길드 메인으로 돌아가기", "길드 관리 화면으로 이동",
+                () -> new GuildGui(player, guilds, economy, config).open()));
 
-        // Bank access info (slot 31)
-        this.setSlot(31, new GuiElementBuilder(Items.DYE.lime())
-                .glow()
+        // Bank withdraw permission toggle (slot 31 — Leader can toggle)
+        boolean isLeader = me.role() == GuildRole.LEADER;
+        GuiElementBuilder permBtn = new GuiElementBuilder(guild.memberWithdraw ? Items.DYE.lime() : Items.DYE.orange())
                 .setName(Component.literal("길드 은행 출금 권한: ")
                         .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD)
-                        .append(Component.literal("전체 길드원 허용")
-                                .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD)))
-                .addLoreLine(Component.literal("모든 길드원이 길드 은행 잔액을 자유롭게 입출금할 수 있습니다.").withStyle(ChatFormatting.GRAY)));
+                        .append(Component.literal(guild.memberWithdraw ? "전체 길드원 허용" : "임원 전용 (길드장/부길드장)")
+                                .withStyle(guild.memberWithdraw ? ChatFormatting.GREEN : ChatFormatting.GOLD, ChatFormatting.BOLD)))
+                .addLoreLine(Component.literal(guild.memberWithdraw
+                        ? "모든 길드원이 길드 은행 잔액을 출금할 수 있습니다."
+                        : "길드장과 부길드장만 길드 은행 잔액을 출금할 수 있습니다.").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal(isLeader
+                        ? "▶ 클릭하여 출금 권한 전환 (길드장 전용)"
+                        : "길드장만 출금 권한을 변경할 수 있습니다.")
+                        .withStyle(isLeader ? ChatFormatting.AQUA : ChatFormatting.DARK_GRAY))
+                .setCallback(type -> {
+                    if (!GuiStyle.isNormalClick(type)) return;
+                    if (!isLeader) {
+                        SoundHelper.play(player, SoundEvents.VILLAGER_NO, 0.6f, 1.0f);
+                        return;
+                    }
+                    guilds.toggleMemberWithdraw(player);
+                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.6f, 1.2f);
+                    refreshUi();
+                });
+        if (guild.memberWithdraw) permBtn.glow();
+        this.setSlot(31, permBtn);
     }
 
     private void placeDepositBtn(int slot, long amount, net.minecraft.world.item.Item icon) {

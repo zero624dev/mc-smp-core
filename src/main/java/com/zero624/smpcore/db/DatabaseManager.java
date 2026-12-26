@@ -351,7 +351,7 @@ public class DatabaseManager implements AutoCloseable {
                 );
                 """);
 
-            // Guilds: metadata, members, join requests, bank logs, shared 45-slot chest
+            // Guilds: metadata, levels/upgrades/buffs, members, join requests, bank logs, shared vault, daily missions
             stmt.execute("""
                 CREATE TABLE IF NOT EXISTS guilds (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -363,22 +363,63 @@ public class DatabaseManager implements AutoCloseable {
                     bank_balance INTEGER NOT NULL DEFAULT 0,
                     public_join INTEGER NOT NULL DEFAULT 0,
                     member_withdraw INTEGER NOT NULL DEFAULT 1,
-                    created_at INTEGER NOT NULL
+                    created_at INTEGER NOT NULL,
+                    level INTEGER NOT NULL DEFAULT 1,
+                    xp INTEGER NOT NULL DEFAULT 0,
+                    member_cap_tier INTEGER NOT NULL DEFAULT 0,
+                    vault_tier INTEGER NOT NULL DEFAULT 0,
+                    perk_enhance INTEGER NOT NULL DEFAULT 0,
+                    perk_shop INTEGER NOT NULL DEFAULT 0,
+                    perk_xp INTEGER NOT NULL DEFAULT 0,
+                    active_buff TEXT,
+                    buff_expires_at INTEGER NOT NULL DEFAULT 0,
+                    buff_cooldown_until INTEGER NOT NULL DEFAULT 0,
+                    shop_xp_remainder INTEGER NOT NULL DEFAULT 0
                 );
                 """);
 
-            // Safe migration if guilds table was created before tag_color column
-            boolean hasTagColor = false;
+            // Safe forward migrations for existing live guilds tables
+            java.util.Set<String> guildCols = new java.util.HashSet<>();
             try (var rs = stmt.executeQuery("PRAGMA table_info(guilds);")) {
                 while (rs.next()) {
-                    if ("tag_color".equalsIgnoreCase(rs.getString("name"))) {
-                        hasTagColor = true;
-                        break;
-                    }
+                    guildCols.add(rs.getString("name").toLowerCase());
                 }
             }
-            if (!hasTagColor) {
+            if (!guildCols.contains("tag_color")) {
                 stmt.execute("ALTER TABLE guilds ADD COLUMN tag_color TEXT NOT NULL DEFAULT 'DARK_AQUA';");
+            }
+            if (!guildCols.contains("level")) {
+                stmt.execute("ALTER TABLE guilds ADD COLUMN level INTEGER NOT NULL DEFAULT 1;");
+            }
+            if (!guildCols.contains("xp")) {
+                stmt.execute("ALTER TABLE guilds ADD COLUMN xp INTEGER NOT NULL DEFAULT 0;");
+            }
+            if (!guildCols.contains("member_cap_tier")) {
+                stmt.execute("ALTER TABLE guilds ADD COLUMN member_cap_tier INTEGER NOT NULL DEFAULT 0;");
+            }
+            if (!guildCols.contains("vault_tier")) {
+                stmt.execute("ALTER TABLE guilds ADD COLUMN vault_tier INTEGER NOT NULL DEFAULT 0;");
+            }
+            if (!guildCols.contains("perk_enhance")) {
+                stmt.execute("ALTER TABLE guilds ADD COLUMN perk_enhance INTEGER NOT NULL DEFAULT 0;");
+            }
+            if (!guildCols.contains("perk_shop")) {
+                stmt.execute("ALTER TABLE guilds ADD COLUMN perk_shop INTEGER NOT NULL DEFAULT 0;");
+            }
+            if (!guildCols.contains("perk_xp")) {
+                stmt.execute("ALTER TABLE guilds ADD COLUMN perk_xp INTEGER NOT NULL DEFAULT 0;");
+            }
+            if (!guildCols.contains("active_buff")) {
+                stmt.execute("ALTER TABLE guilds ADD COLUMN active_buff TEXT;");
+            }
+            if (!guildCols.contains("buff_expires_at")) {
+                stmt.execute("ALTER TABLE guilds ADD COLUMN buff_expires_at INTEGER NOT NULL DEFAULT 0;");
+            }
+            if (!guildCols.contains("buff_cooldown_until")) {
+                stmt.execute("ALTER TABLE guilds ADD COLUMN buff_cooldown_until INTEGER NOT NULL DEFAULT 0;");
+            }
+            if (!guildCols.contains("shop_xp_remainder")) {
+                stmt.execute("ALTER TABLE guilds ADD COLUMN shop_xp_remainder INTEGER NOT NULL DEFAULT 0;");
             }
 
             stmt.execute("""
@@ -387,7 +428,43 @@ public class DatabaseManager implements AutoCloseable {
                     guild_id INTEGER NOT NULL,
                     name TEXT NOT NULL,
                     role TEXT NOT NULL DEFAULT 'MEMBER',
-                    joined_at INTEGER NOT NULL
+                    joined_at INTEGER NOT NULL,
+                    contributed_xp INTEGER NOT NULL DEFAULT 0,
+                    contributed_gold INTEGER NOT NULL DEFAULT 0
+                );
+                """);
+
+            java.util.Set<String> guildMemberCols = new java.util.HashSet<>();
+            try (var rs = stmt.executeQuery("PRAGMA table_info(guild_members);")) {
+                while (rs.next()) {
+                    guildMemberCols.add(rs.getString("name").toLowerCase());
+                }
+            }
+            if (!guildMemberCols.contains("contributed_xp")) {
+                stmt.execute("ALTER TABLE guild_members ADD COLUMN contributed_xp INTEGER NOT NULL DEFAULT 0;");
+            }
+            if (!guildMemberCols.contains("contributed_gold")) {
+                stmt.execute("ALTER TABLE guild_members ADD COLUMN contributed_gold INTEGER NOT NULL DEFAULT 0;");
+            }
+
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS guild_daily_missions (
+                    guild_id INTEGER NOT NULL,
+                    day_key TEXT NOT NULL,
+                    slot_index INTEGER NOT NULL,
+                    mission_id TEXT NOT NULL,
+                    progress INTEGER NOT NULL DEFAULT 0,
+                    target INTEGER NOT NULL,
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (guild_id, day_key, slot_index)
+                );
+                """);
+
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS guild_daily_mission_bonus (
+                    guild_id INTEGER PRIMARY KEY,
+                    day_key TEXT NOT NULL,
+                    awarded_at INTEGER NOT NULL
                 );
                 """);
 
@@ -458,6 +535,59 @@ public class DatabaseManager implements AutoCloseable {
                     joined_at INTEGER NOT NULL
                 );
                 """);
+
+            // Per-player notification mute toggles (/notify)
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS player_notification_mutes (
+                    uuid TEXT NOT NULL,
+                    notif_key TEXT NOT NULL,
+                    muted INTEGER NOT NULL DEFAULT 1,
+                    PRIMARY KEY (uuid, notif_key)
+                );
+                """);
+
+            // Buy Orders (/order) — escrow-backed item requests with partial fills & offline claim box
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS buy_orders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    buyer_uuid TEXT NOT NULL,
+                    buyer_name TEXT NOT NULL,
+                    item_key TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    total_qty INTEGER NOT NULL,
+                    filled_qty INTEGER NOT NULL DEFAULT 0,
+                    unit_price INTEGER NOT NULL,
+                    escrow_remaining INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                """);
+            stmt.execute("CREATE INDEX IF NOT EXISTS idx_buy_orders_buyer ON buy_orders(buyer_uuid);");
+
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS buy_order_claims (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    owner_uuid TEXT NOT NULL,
+                    item_key TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    quantity INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(owner_uuid, item_key)
+                );
+                """);
+            stmt.execute("CREATE INDEX IF NOT EXISTS idx_buy_order_claims_owner ON buy_order_claims(owner_uuid);");
+
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS buy_order_notifications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    buyer_uuid TEXT NOT NULL,
+                    seller_name TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    quantity INTEGER NOT NULL,
+                    total_paid INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                """);
+            stmt.execute("CREATE INDEX IF NOT EXISTS idx_buy_order_notifs_buyer ON buy_order_notifications(buyer_uuid);");
         }
     }
 

@@ -49,6 +49,67 @@ public final class GuildCommands {
                                     new GuildBrowserGui(sp, guilds, economy, config).open();
                                     return 1;
                                 }))
+                        .then(Commands.literal("missions")
+                                .executes(ctx -> {
+                                    ServerPlayer sp = ctx.getSource().getPlayerOrException();
+                                    if (!canOpenGui(sp, ctx.getSource())) return 0;
+                                    if (guilds.getPlayerGuild(sp.getUUID()) == null) {
+                                        ctx.getSource().sendFailure(Component.literal("[길드] 소속된 길드가 없습니다."));
+                                        return 0;
+                                    }
+                                    new GuildMissionsGui(sp, guilds, economy, config).open();
+                                    return 1;
+                                }))
+                        .then(Commands.literal("upgrades")
+                                .executes(ctx -> {
+                                    ServerPlayer sp = ctx.getSource().getPlayerOrException();
+                                    if (!canOpenGui(sp, ctx.getSource())) return 0;
+                                    if (guilds.getPlayerGuild(sp.getUUID()) == null) {
+                                        ctx.getSource().sendFailure(Component.literal("[길드] 소속된 길드가 없습니다."));
+                                        return 0;
+                                    }
+                                    new GuildUpgradesGui(sp, guilds, economy, config).open();
+                                    return 1;
+                                }))
+                        .then(Commands.literal("buffs")
+                                .executes(ctx -> {
+                                    ServerPlayer sp = ctx.getSource().getPlayerOrException();
+                                    if (!canOpenGui(sp, ctx.getSource())) return 0;
+                                    if (guilds.getPlayerGuild(sp.getUUID()) == null) {
+                                        ctx.getSource().sendFailure(Component.literal("[길드] 소속된 길드가 없습니다."));
+                                        return 0;
+                                    }
+                                    new GuildBuffsGui(sp, guilds, economy, config).open();
+                                    return 1;
+                                }))
+                        .then(Commands.literal("top")
+                                .executes(ctx -> {
+                                    List<GuildService.GuildData> top = guilds.getAllGuildsSorted();
+                                    ctx.getSource().sendSuccess(() -> Component.literal("─── ★ [길드 랭킹 TOP 10] ───")
+                                            .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD), false);
+                                    if (top.isEmpty()) {
+                                        ctx.getSource().sendSuccess(() -> Component.literal("아직 창설된 길드가 없습니다.")
+                                                .withStyle(ChatFormatting.GRAY), false);
+                                        return 1;
+                                    }
+                                    int limit = Math.min(10, top.size());
+                                    for (int i = 0; i < limit; i++) {
+                                        GuildService.GuildData g = top.get(i);
+                                        int rank = i + 1;
+                                        int mems = guilds.getMemberCount(g.id);
+                                        int cap = guilds.getMaxMembers(g);
+                                        ctx.getSource().sendSuccess(() -> Component.literal(rank + "위. ")
+                                                .withStyle(ChatFormatting.YELLOW)
+                                                .append(Component.literal("[" + g.tag + "] ")
+                                                        .withStyle(g.tagColor.formatting(), ChatFormatting.BOLD))
+                                                .append(Component.literal(g.name + " ").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+                                                .append(Component.literal(String.format("Lv.%d (%,d XP) ", g.level, g.xp))
+                                                        .withStyle(ChatFormatting.AQUA))
+                                                .append(Component.literal("| " + mems + "/" + cap + "명 | 은행 " + config.formatMoney(g.bankBalance))
+                                                        .withStyle(ChatFormatting.GRAY)), false);
+                                    }
+                                    return 1;
+                                }))
                         .then(Commands.literal("create")
                                 .then(Commands.argument("name_and_tag", StringArgument.greedyString())
                                         .executes(ctx -> {

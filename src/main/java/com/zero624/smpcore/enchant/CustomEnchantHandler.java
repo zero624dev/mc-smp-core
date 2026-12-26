@@ -2,6 +2,7 @@ package com.zero624.smpcore.enchant;
 
 import com.zero624.smpcore.SmpCoreMod;
 import com.zero624.smpcore.farming.CustomFarmingHandler;
+import com.zero624.smpcore.item.SpecialItems;
 import com.zero624.smpcore.util.SoundHelper;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
@@ -17,6 +18,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -27,8 +29,10 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CocoaBlock;
 import net.minecraft.world.level.block.CropBlock;
 import net.minecraft.world.level.block.NetherWartBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
@@ -158,33 +162,21 @@ public final class CustomEnchantHandler {
                     if (!crop.isMaxAge(state)) {
                         return false;
                     }
-                    Block.dropResources(state, serverLevel, pos, blockEntity, serverPlayer, tool);
-                    CustomFarmingHandler.tryRollBonusCrop(serverLevel, serverPlayer, pos, state);
-                    notifyAutoReplantHooks(serverPlayer, state);
-                    serverLevel.setBlock(pos, crop.getStateForAge(0), Block.UPDATE_ALL);
-                    tool.hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
+                    harvestAndReplant(serverLevel, pos, state, blockEntity, serverPlayer, tool, crop.getStateForAge(0));
                     return false;
                 }
                 if (brokenBlock instanceof NetherWartBlock) {
                     if (state.getValue(NetherWartBlock.AGE) < 3) {
                         return false;
                     }
-                    Block.dropResources(state, serverLevel, pos, blockEntity, serverPlayer, tool);
-                    CustomFarmingHandler.tryRollBonusCrop(serverLevel, serverPlayer, pos, state);
-                    notifyAutoReplantHooks(serverPlayer, state);
-                    serverLevel.setBlock(pos, state.setValue(NetherWartBlock.AGE, 0), Block.UPDATE_ALL);
-                    tool.hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
+                    harvestAndReplant(serverLevel, pos, state, blockEntity, serverPlayer, tool, state.setValue(NetherWartBlock.AGE, 0));
                     return false;
                 }
                 if (brokenBlock instanceof CocoaBlock) {
                     if (state.getValue(CocoaBlock.AGE) < 2) {
                         return false;
                     }
-                    Block.dropResources(state, serverLevel, pos, blockEntity, serverPlayer, tool);
-                    CustomFarmingHandler.tryRollBonusCrop(serverLevel, serverPlayer, pos, state);
-                    notifyAutoReplantHooks(serverPlayer, state);
-                    serverLevel.setBlock(pos, state.setValue(CocoaBlock.AGE, 0), Block.UPDATE_ALL);
-                    tool.hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
+                    harvestAndReplant(serverLevel, pos, state, blockEntity, serverPlayer, tool, state.setValue(CocoaBlock.AGE, 0));
                     return false;
                 }
             }
@@ -202,6 +194,55 @@ public final class CustomEnchantHandler {
             }
             tryAreaMine(serverLevel, serverPlayer, pos, serverPlayer.getMainHandItem());
         });
+    }
+
+    private static void harvestAndReplant(
+            ServerLevel serverLevel,
+            BlockPos pos,
+            BlockState state,
+            BlockEntity blockEntity,
+            ServerPlayer serverPlayer,
+            ItemStack tool,
+            BlockState replantedState
+    ) {
+        List<ItemStack> drops = Block.getDrops(state, serverLevel, pos, blockEntity, serverPlayer, tool);
+        ItemStack clone = state.getCloneItemStack(serverLevel, pos, false);
+        Item seedItem = !clone.isEmpty() ? clone.getItem() : state.getBlock().asItem();
+
+        boolean consumedSeed = false;
+        if (seedItem != Items.AIR) {
+            for (ItemStack drop : drops) {
+                if (!drop.isEmpty() && drop.is(seedItem) && !SpecialItems.isProtectedSpecialItem(drop)) {
+                    drop.shrink(1);
+                    consumedSeed = true;
+                    break;
+                }
+            }
+            if (!consumedSeed) {
+                Inventory inv = serverPlayer.getInventory();
+                for (int i = 0; i < inv.getContainerSize(); i++) {
+                    ItemStack invStack = inv.getItem(i);
+                    if (!invStack.isEmpty() && invStack.is(seedItem) && !SpecialItems.isProtectedSpecialItem(invStack)) {
+                        invStack.shrink(1);
+                        inv.setChanged();
+                        serverPlayer.inventoryMenu.broadcastChanges();
+                        consumedSeed = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        for (ItemStack drop : drops) {
+            if (!drop.isEmpty()) {
+                Block.popResource(serverLevel, pos, drop);
+            }
+        }
+        state.spawnAfterBreak(serverLevel, pos, tool, true, serverPlayer);
+        CustomFarmingHandler.tryRollBonusCrop(serverLevel, serverPlayer, pos, state);
+        notifyAutoReplantHooks(serverPlayer, state);
+        serverLevel.setBlock(pos, consumedSeed ? replantedState : Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+        tool.hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
     }
 
     private static void notifyAutoReplantHooks(ServerPlayer player, BlockState state) {

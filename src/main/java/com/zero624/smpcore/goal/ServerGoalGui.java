@@ -2,8 +2,8 @@ package com.zero624.smpcore.goal;
 
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
-import com.zero624.smpcore.menu.MainMenuGui;
 import com.zero624.smpcore.util.GuiReturnRegistry;
+import com.zero624.smpcore.util.GuiStyle;
 import com.zero624.smpcore.util.SoundHelper;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
@@ -103,8 +103,7 @@ public class ServerGoalGui extends SimpleGui {
     private void refreshUi() {
         if (!titleInitialized) {
             titleInitialized = true;
-            this.setTitle(Component.literal("★ 서버 공동 목표 ★")
-                    .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
+            this.setTitle(GuiStyle.title("서버 공동 목표", ChatFormatting.GOLD));
         }
 
         // Return any pending box items if switching out of ITEM_SUBMIT mode
@@ -118,12 +117,7 @@ public class ServerGoalGui extends SimpleGui {
             this.clearSlot(i);
         }
 
-        GuiElementBuilder filler = new GuiElementBuilder(Items.STAINED_GLASS_PANE.black())
-                .setName(Component.empty());
-        for (int i = 0; i < 9; i++) {
-            this.setSlot(i, filler);
-            this.setSlot(45 + i, filler);
-        }
+        GuiStyle.fillHeaderAndFooter(this, 6);
 
         refreshHeaderAndFooter();
 
@@ -275,17 +269,10 @@ public class ServerGoalGui extends SimpleGui {
         this.setSlot(6, topBtn);
 
         // Close (slot 8)
-        this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
-                .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(() -> this.close()));
+        this.setSlot(8, GuiStyle.closeButton(this));
 
         // Main menu return (slot 45)
-        this.setSlot(45, new GuiElementBuilder(Items.COMPASS)
-                .setName(Component.literal("← 통합 메뉴로 돌아가기").withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
-                .setCallback(() -> {
-                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                    MainMenuGui.openFor(player);
-                }));
+        this.setSlot(45, GuiStyle.backToMainMenu(player));
 
         // Goal Skip Vote button (slot 49 — active phase only)
         if (goals.getPhase() == ServerGoalService.Phase.ACTIVE) {

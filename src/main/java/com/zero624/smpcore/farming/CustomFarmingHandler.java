@@ -211,7 +211,7 @@ public final class CustomFarmingHandler {
                             .withStyle(ChatFormatting.YELLOW)));
         } else {
             SoundHelper.play(player, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.5f, 1.3f);
-            player.sendOverlayMessage(Component.literal("★ 특상품 " + info.koreanName() + " 획득! (상점 2.5배)")
+            player.sendOverlayMessage(Component.literal("✦ [커스텀 농사] 특상품 " + info.koreanName() + " 획득! (상점 2.5배)")
                     .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD));
         }
     }

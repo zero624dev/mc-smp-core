@@ -271,7 +271,7 @@ public class ChallengeService {
         ItemStack bomb = createBombItem();
         // Only add physical indicator TNT if there is a free slot — never drop the player's own items on the ground!
         if (!sp.getInventory().add(bomb)) {
-            sp.sendOverlayMessage(Component.literal("💣 인벤토리가 가득 차 폭탄 아이템 표시가 생략되었습니다 (폭탄 보유 중!)")
+            sp.sendOverlayMessage(Component.literal("[챌린지] 💣 인벤토리가 가득 차 폭탄 아이템 표시가 생략되었습니다 (폭탄 보유 중!)")
                     .withStyle(ChatFormatting.RED));
         }
     }
@@ -1380,7 +1380,7 @@ public class ChallengeService {
                             setScore(sp, Math.round(cur * 0.5 * 10.0) / 10.0);
                         }
                         SoundHelper.play(sp, SoundEvents.VILLAGER_NO, 0.8f, 0.8f);
-                        sp.sendOverlayMessage(Component.literal("✘ 움직임 감지! 점수 50% 차감!")
+                        sp.sendOverlayMessage(Component.literal("[챌린지] ✘ 움직임 감지! 점수 50% 차감!")
                                 .withStyle(ChatFormatting.RED, ChatFormatting.BOLD));
                     }
                 }
@@ -1875,7 +1875,7 @@ public class ChallengeService {
         }
 
         if (sorted.isEmpty() && !participationOnlyUuids.isEmpty()) {
-            long partGold = Math.max(50L, Math.round(50L * serverGoalMult));
+            long partGold = Math.max(400L, Math.round(400L * serverGoalMult));
             db.executeInTransaction(conn -> {
                 for (UUID uid : participationOnlyUuids) {
                     String name = namesSnapshot.getOrDefault(uid, "Player");
@@ -1895,7 +1895,7 @@ public class ChallengeService {
         }
 
         final boolean holderGuaranteedFirst = forceHolderFirst;
-        record ChallengePayout(UUID uuid, String name, long gold) {}
+        record ChallengePayout(UUID uuid, String name, long gold, int rank) {}
         List<ChallengePayout> guildBonusPayouts = new ArrayList<>();
         List<Component> podiumMessages = new ArrayList<>();
         db.executeInTransaction(conn -> {
@@ -1919,20 +1919,20 @@ public class ChallengeService {
                 for (int k = groupStart; k < i; k++) {
                     int slotRank = k + 1;
                     if (slotRank == 1) {
-                        baseGoldPool += 1000L;
+                        baseGoldPool += 4000L;
                         basePtsPool += 3;
                     } else if (slotRank == 2) {
-                        baseGoldPool += 600L;
+                        baseGoldPool += 2500L;
                         basePtsPool += 2;
                     } else if (slotRank == 3) {
-                        baseGoldPool += 300L;
+                        baseGoldPool += 1500L;
                         basePtsPool += 1;
                     } else {
-                        baseGoldPool += 50L;
+                        baseGoldPool += 400L;
                     }
                 }
 
-                long rewardGold = Math.max(Math.round(50 * bonusMult), Math.round((baseGoldPool * bonusMult) / groupSize));
+                long rewardGold = Math.max(Math.round(400 * bonusMult), Math.round((baseGoldPool * bonusMult) / groupSize));
                 int rewardPts = basePtsPool / groupSize;
                 boolean countsAsWin = (rank == 1 && rewardPts > 0);
                 double displayVal = (finishedType == ChallengeType.ALTITUDE_EXTREME && !finishedAltHighest) ? -rawVal
@@ -1943,7 +1943,7 @@ public class ChallengeService {
                     String name = namesSnapshot.getOrDefault(uuid, "Player");
                     try {
                         economy.depositInTx(conn, uuid, name, rewardGold, "CHALLENGE_REWARD:" + finishedType.id() + ":rank" + rank);
-                        guildBonusPayouts.add(new ChallengePayout(uuid, name, rewardGold));
+                        guildBonusPayouts.add(new ChallengePayout(uuid, name, rewardGold, rank));
                     } catch (ArithmeticException e) {
                         SmpCoreMod.LOGGER.error("Failed to deposit challenge reward (balance overflow) to {} ({})", name, uuid, e);
                     }
@@ -1973,6 +1973,7 @@ public class ChallengeService {
                         server, p.uuid(), p.name(), null, p.gold(),
                         com.zero624.smpcore.guild.GuildService.BonusSource.CHALLENGE
                 );
+                SmpCoreMod.getGuilds().onChallengeCompleted(server, p.uuid(), p.rank());
             }
         }
     }

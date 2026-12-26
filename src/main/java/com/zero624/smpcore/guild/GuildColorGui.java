@@ -2,6 +2,7 @@ package com.zero624.smpcore.guild;
 
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
+import com.zero624.smpcore.util.GuiStyle;
 import com.zero624.smpcore.util.SoundHelper;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
@@ -61,20 +62,14 @@ public class GuildColorGui extends SimpleGui {
 
         if (!titleInitialized) {
             titleInitialized = true;
-            this.setTitle(Component.literal("[" + guild.tag + "] 길드 태그 색상 선택 (무료)")
-                    .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
+            this.setTitle(GuiStyle.title("[" + guild.tag + "] 길드 태그 색상 선택", ChatFormatting.GOLD));
         }
 
         for (int i = 0; i < 36; i++) {
             this.clearSlot(i);
         }
 
-        GuiElementBuilder filler = new GuiElementBuilder(Items.STAINED_GLASS_PANE.black())
-                .setName(Component.empty());
-        for (int i = 0; i < 9; i++) {
-            this.setSlot(i, filler);
-            this.setSlot(27 + i, filler);
-        }
+        GuiStyle.fillHeaderAndFooter(this, 4);
 
         boolean isLeader = me.role() == GuildRole.LEADER;
 
@@ -93,9 +88,7 @@ public class GuildColorGui extends SimpleGui {
                         .withStyle(isLeader ? ChatFormatting.GREEN : ChatFormatting.RED)));
 
         // Close (slot 8)
-        this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
-                .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(() -> this.close()));
+        this.setSlot(8, GuiStyle.closeButton(this));
 
         // Color palette (14 colors across rows 1 and 2)
         GuildTagColor[] colors = GuildTagColor.values();
@@ -137,11 +130,7 @@ public class GuildColorGui extends SimpleGui {
         }
 
         // Back (slot 27)
-        this.setSlot(27, new GuiElementBuilder(Items.ARROW)
-                .setName(Component.literal("← 길드 메인으로 돌아가기").withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
-                .setCallback(() -> {
-                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                    new GuildGui(player, guilds, economy, config).open();
-                }));
+        this.setSlot(27, GuiStyle.backButton(player, "길드 메인으로 돌아가기", "길드 관리 화면으로 이동",
+                () -> new GuildGui(player, guilds, economy, config).open()));
     }
 }

@@ -19,7 +19,10 @@
     "PlayerConsumeMixin",
     "LivingEntityConsumeMixin",
     "ServerPlayerTeleportMixin",
-    "BombContainerGuardMixin"
+    "BombContainerGuardMixin",
+    "CombatRulesMixin",
+    "CrossbowItemMixin",
+    "ExperienceOrbMixin"
   ],
   "injectors": {
     "defaultRequire": 1

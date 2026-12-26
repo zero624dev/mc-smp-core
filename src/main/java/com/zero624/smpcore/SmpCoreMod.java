@@ -12,10 +12,12 @@ import com.zero624.smpcore.cosmetic.CosmeticService;
 import com.zero624.smpcore.db.DatabaseManager;
 import com.zero624.smpcore.economy.EconomyCommands;
 import com.zero624.smpcore.economy.EconomyService;
+import com.zero624.smpcore.enchant.AetherBoostHandler;
 import com.zero624.smpcore.enchant.CustomEnchantHandler;
 import com.zero624.smpcore.enchant.CustomEnchantToggleService;
 import com.zero624.smpcore.enchant.EnchantCommands;
 import com.zero624.smpcore.enchant.EnchantSecurityHelper;
+import com.zero624.smpcore.enchant.OvercapEnchantHandler;
 import com.zero624.smpcore.enchant.XpMendingHandler;
 import com.zero624.smpcore.farming.CustomFarmingHandler;
 import com.zero624.smpcore.goal.ServerGoalCommands;
@@ -27,6 +29,8 @@ import com.zero624.smpcore.item.ShowItemCommands;
 import com.zero624.smpcore.item.SpecialItemHandlers;
 import com.zero624.smpcore.item.TicketCommands;
 import com.zero624.smpcore.menu.MenuCommands;
+import com.zero624.smpcore.order.OrderCommands;
+import com.zero624.smpcore.order.OrderService;
 import com.zero624.smpcore.quest.QuestCommands;
 import com.zero624.smpcore.quest.QuestService;
 import com.zero624.smpcore.shop.DynamicShopService;
@@ -35,6 +39,7 @@ import com.zero624.smpcore.stock.StockCommands;
 import com.zero624.smpcore.stock.StockService;
 import com.zero624.smpcore.trade.TradeCommands;
 import com.zero624.smpcore.util.GuiReturnRegistry;
+import com.zero624.smpcore.util.NotificationPrefService;
 import com.zero624.smpcore.util.SpawnDeathHungerHandler;
 import com.zero624.smpcore.util.SystemNoticeService;
 import net.fabricmc.api.DedicatedServerModInitializer;
@@ -65,6 +70,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
     private static CodexService codexService;
     private static StockService stockService;
     private static AuctionService auctionService;
+    private static OrderService orderService;
     private static CosmeticService cosmeticService;
     private static ServerGoalService serverGoalService;
     private static QuestService questService;
@@ -91,6 +97,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
         noticeService.runLandClaimRemovalMigration(economyService, config);
 
         dynamicShopService = new DynamicShopService(database, economyService, config);
+        NotificationPrefService.init(database);
         CustomEnchantToggleService.init(database);
         CustomEnchantHandler.register();
         XpMendingHandler.register();
@@ -107,10 +114,11 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
         SpecialItemHandlers.registerKeepInvTicket(database);
         TradeCommands.registerEvents();
 
-        // Phase 4: Stock Market & Player Auction House
+        // Phase 4: Stock Market, Player Auction House & Buy Orders
         stockService = new StockService(database, economyService, config);
         stockService.loadOrInitStocks();
         auctionService = new AuctionService(database, economyService, config);
+        orderService = new OrderService(database, economyService, config);
 
         // Phase 5: Cosmetics, Server-Wide Goals, Rotating Personal Quests & Guilds
         cosmeticService = new CosmeticService(database, economyService, config);
@@ -137,6 +145,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             CodexCommands.register(dispatcher, codexService, config);
             StockCommands.register(dispatcher, stockService, economyService, config);
             AuctionCommands.register(dispatcher, auctionService, economyService, config);
+            OrderCommands.register(dispatcher, orderService, economyService, config);
             CosmeticCommands.register(dispatcher, cosmeticService, economyService, config);
             ServerGoalCommands.register(dispatcher, serverGoalService, economyService, config);
             QuestCommands.register(dispatcher, questService, economyService, config);
@@ -179,6 +188,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             }
             noticeService.deliverOnJoin(player);
             auctionService.notifyPlayerOnJoin(player);
+            orderService.notifyPlayerOnJoin(player);
             serverGoalService.onPlayerJoin(player);
             questService.onPlayerJoin(player);
             guildService.syncPlayerName(player);
@@ -198,6 +208,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             guildService.onPlayerDisconnect(id);
             EnchantSecurityHelper.onPlayerDisconnect(id);
             XpMendingHandler.onPlayerDisconnect(id);
+            AetherBoostHandler.onPlayerDisconnect(id);
             ShowItemCommands.onPlayerDisconnect(id);
             CoordShareCommands.onPlayerDisconnect(id);
         });
@@ -213,6 +224,8 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             questService.tick(server);
             guildService.tick(server);
             EnchantSecurityHelper.tick(server);
+            AetherBoostHandler.tick(server);
+            OvercapEnchantHandler.tick(server);
             SpecialItemHandlers.tick(server);
         });
 
@@ -224,6 +237,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
             if (guildService != null) {
                 guildService.closeAllOpenChests();
                 guildService.flushAllChests(server.registryAccess());
+                guildService.flushAllMissions();
             }
             if (questService != null) {
                 questService.flushAll();
@@ -237,6 +251,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
             if (guildService != null) {
                 guildService.flushAllChests(server.registryAccess());
+                guildService.flushAllMissions();
             }
             if (questService != null) {
                 questService.flushAll();
@@ -264,6 +279,7 @@ public class SmpCoreMod implements DedicatedServerModInitializer {
     public static CodexService getCodex() { return codexService; }
     public static StockService getStocks() { return stockService; }
     public static AuctionService getAuction() { return auctionService; }
+    public static OrderService getOrders() { return orderService; }
     public static CosmeticService getCosmetics() { return cosmeticService; }
     public static ServerGoalService getServerGoals() { return serverGoalService; }
     public static QuestService getQuests() { return questService; }

@@ -2,6 +2,7 @@ package com.zero624.smpcore.guild;
 
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
+import com.zero624.smpcore.util.GuiStyle;
 import com.zero624.smpcore.util.SoundHelper;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
@@ -64,28 +65,20 @@ public class GuildRequestsGui extends SimpleGui {
 
         if (!titleInitialized) {
             titleInitialized = true;
-            this.setTitle(Component.literal("[" + guild.tag + "] 길드 가입 신청 관리")
-                    .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD));
+            this.setTitle(GuiStyle.title("[" + guild.tag + "] 길드 가입 신청 관리", ChatFormatting.GREEN));
         }
 
         for (int i = 0; i < 36; i++) {
             this.clearSlot(i);
         }
 
-        GuiElementBuilder filler = new GuiElementBuilder(Items.STAINED_GLASS_PANE.black())
-                .setName(Component.empty());
-        for (int i = 0; i < 9; i++) {
-            this.setSlot(i, filler);
-            this.setSlot(27 + i, filler);
-        }
+        GuiStyle.fillHeaderAndFooter(this, 4);
 
         this.setSlot(4, new GuiElementBuilder(Items.WRITABLE_BOOK)
                 .setName(Component.literal("가입 신청 목록").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("좌클릭: 가입 승인 | 우클릭: 신청 거절").withStyle(ChatFormatting.YELLOW)));
 
-        this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
-                .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(() -> this.close()));
+        this.setSlot(8, GuiStyle.closeButton(this));
 
         List<GuildService.JoinRequest> reqs = guilds.getJoinRequests(guild.id);
         if (reqs.isEmpty()) {
@@ -93,7 +86,11 @@ public class GuildRequestsGui extends SimpleGui {
                     .setName(Component.literal("대기 중인 가입 신청이 없습니다.").withStyle(ChatFormatting.GRAY)));
         } else {
             var server = player.level().getServer();
-            for (int i = 0; i < reqs.size() && i < 18; i++) {
+            int displayCount = Math.min(reqs.size(), 18);
+            int[] reqSlots = displayCount <= 10
+                    ? GuiStyle.computeSpacedSlots(displayCount, displayCount <= 5 ? new int[]{1} : new int[]{1, 2})
+                    : null;
+            for (int i = 0; i < displayCount; i++) {
                 GuildService.JoinRequest req = reqs.get(i);
                 ServerPlayer reqOnline = server != null ? server.getPlayerList().getPlayer(req.playerUuid()) : null;
                 GuiElementBuilder reqHead = new GuiElementBuilder(Items.PLAYER_HEAD)
@@ -102,7 +99,7 @@ public class GuildRequestsGui extends SimpleGui {
                         .addLoreLine(Component.literal("▶ 좌클릭: 가입 승인").withStyle(ChatFormatting.GREEN))
                         .addLoreLine(Component.literal("▶ 우클릭: 신청 거절").withStyle(ChatFormatting.RED))
                         .setCallback(type -> {
-                            if (!isNormalClick(type)) return;
+                            if (!GuiStyle.isNormalClick(type)) return;
                             if (type == ClickType.MOUSE_LEFT || type == ClickType.MOUSE_LEFT_SHIFT) {
                                 String err = guilds.approveJoinRequest(player, req.playerUuid(), req.playerName());
                                 if (err != null) {
@@ -127,15 +124,11 @@ public class GuildRequestsGui extends SimpleGui {
                 } else {
                     reqHead.setProfile(req.playerUuid());
                 }
-                this.setSlot(9 + i, reqHead);
+                this.setSlot(reqSlots != null ? reqSlots[i] : (9 + i), reqHead);
             }
         }
 
-        this.setSlot(27, new GuiElementBuilder(Items.ARROW)
-                .setName(Component.literal("← 길드 메인으로 돌아가기").withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
-                .setCallback(() -> {
-                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                    new GuildGui(player, guilds, economy, config).open();
-                }));
+        this.setSlot(27, GuiStyle.backButton(player, "길드 메인으로 돌아가기", "길드 관리 화면으로 이동",
+                () -> new GuildGui(player, guilds, economy, config).open()));
     }
 }

@@ -11,6 +11,7 @@ import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
@@ -445,15 +446,18 @@ public class QuestService {
             }
         }
         long totalQuestGold = finalGold + (triggerDailyBonus ? bonusGold : 0L);
-        if (totalQuestGold > 0L && SmpCoreMod.getGuilds() != null) {
-            SmpCoreMod.getGuilds().distributeActivityBonus(
-                    player.level().getServer(),
-                    player.getUUID(),
-                    player.getName().getString(),
-                    null,
-                    totalQuestGold,
-                    com.zero624.smpcore.guild.GuildService.BonusSource.QUEST
-            );
+        if (SmpCoreMod.getGuilds() != null) {
+            if (totalQuestGold > 0L) {
+                SmpCoreMod.getGuilds().distributeActivityBonus(
+                        player.level().getServer(),
+                        player.getUUID(),
+                        player.getName().getString(),
+                        null,
+                        totalQuestGold,
+                        com.zero624.smpcore.guild.GuildService.BonusSource.QUEST
+                );
+            }
+            SmpCoreMod.getGuilds().onQuestClaimedForGuild(player, slot.slotType, triggerDailyBonus);
         }
         return new ClaimResult(true, finalGold, finalXp, triggerDailyBonus, bonusGold);
     }
@@ -628,9 +632,13 @@ public class QuestService {
             if (killed instanceof LivingEntity living && living instanceof Enemy) {
                 recordProgress(sp, QuestAction.KILL_ANY_HOSTILE, 1L);
             }
+            String entityId = BuiltInRegistries.ENTITY_TYPE.getKey(killed.getType()).toString();
             if (killed instanceof Zombie) {
                 recordProgress(sp, QuestAction.KILL_ZOMBIE, 1L);
                 recordProgress(sp, QuestAction.KILL_UNDEAD, 1L);
+                if ("minecraft:zombified_piglin".equals(entityId)) {
+                    recordProgress(sp, QuestAction.KILL_NETHER_MOB, 1L);
+                }
             } else if (killed instanceof WitherSkeleton) {
                 recordProgress(sp, QuestAction.KILL_SKELETON, 1L);
                 recordProgress(sp, QuestAction.KILL_UNDEAD, 1L);
@@ -647,7 +655,10 @@ public class QuestService {
             } else if (killed instanceof Blaze) {
                 recordProgress(sp, QuestAction.KILL_BLAZE, 1L);
                 recordProgress(sp, QuestAction.KILL_NETHER_MOB, 1L);
-            } else if (killed instanceof Ghast || killed instanceof AbstractPiglin) {
+            } else if (killed instanceof Ghast || killed instanceof AbstractPiglin
+                    || "minecraft:magma_cube".equals(entityId)
+                    || "minecraft:hoglin".equals(entityId)
+                    || "minecraft:zoglin".equals(entityId)) {
                 recordProgress(sp, QuestAction.KILL_NETHER_MOB, 1L);
             }
         });
@@ -737,6 +748,9 @@ public class QuestService {
 
     private void recordProgress(ServerPlayer player, QuestAction action, long delta) {
         if (player == null || delta <= 0L || player.isCreative() || player.isSpectator()) return;
+        if (SmpCoreMod.getGuilds() != null) {
+            SmpCoreMod.getGuilds().onDailyMissionProgress(player, action, delta);
+        }
         Map<String, PlayerQuestSlot> map = ensurePlayerQuests(player.getUUID());
         for (PlayerQuestSlot slot : map.values()) {
             if (slot.claimed || slot.isCompleted()) continue;

@@ -3,6 +3,7 @@ package com.zero624.smpcore.guild;
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
 import com.zero624.smpcore.menu.ProfileGui;
+import com.zero624.smpcore.util.GuiStyle;
 import com.zero624.smpcore.util.SoundHelper;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
@@ -65,34 +66,39 @@ public class GuildMembersGui extends SimpleGui {
 
         if (!titleInitialized) {
             titleInitialized = true;
-            this.setTitle(Component.literal("[" + guild.tag + "] 길드원 목록 & 관리")
-                    .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD));
+            this.setTitle(GuiStyle.title("[" + guild.tag + "] 길드원 목록 & 관리", ChatFormatting.AQUA));
         }
 
         for (int i = 0; i < 36; i++) {
             this.clearSlot(i);
         }
 
-        GuiElementBuilder filler = new GuiElementBuilder(Items.STAINED_GLASS_PANE.black())
-                .setName(Component.empty());
-        for (int i = 0; i < 9; i++) {
-            this.setSlot(i, filler);
-            this.setSlot(27 + i, filler);
-        }
+        GuiStyle.fillHeaderAndFooter(this, 4);
 
-        this.setSlot(4, new GuiElementBuilder(Items.PLAYER_HEAD)
-                .setName(Component.literal("길드원 (" + guilds.getMemberCount(guild.id) + "/" + config.guildMaxMembers + "명)")
-                        .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
+        int memberCount = guilds.getMemberCount(guild.id);
+        int maxMembers = guilds.getMaxMembers(guild);
+        boolean overCap = guilds.isOverCap(guild);
+
+        GuiElementBuilder header = new GuiElementBuilder(Items.PLAYER_HEAD)
+                .setName(Component.literal("길드원 (" + memberCount + "/" + maxMembers + "명)")
+                        .withStyle(overCap ? ChatFormatting.RED : ChatFormatting.GOLD, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("유저 초대: /guild invite <닉네임>").withStyle(ChatFormatting.YELLOW))
-                .addLoreLine(Component.literal("길드장 위임: /guild transfer <닉네임>").withStyle(ChatFormatting.GRAY)));
+                .addLoreLine(Component.literal("길드장 위임: /guild transfer <닉네임>").withStyle(ChatFormatting.GRAY));
+        if (overCap) {
+            header.addLoreLine(Component.literal("⚠ 정원 " + guilds.getOverCapCount(guild) + "명 초과! 인원 정리 또는 정원 확장 필요")
+                    .withStyle(ChatFormatting.RED, ChatFormatting.BOLD));
+        }
+        this.setSlot(4, header);
 
-        this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
-                .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(() -> this.close()));
+        this.setSlot(8, GuiStyle.closeButton(this));
 
         MinecraftServer server = player.level().getServer();
         List<GuildService.GuildMember> members = guilds.getMembers(guild.id);
-        for (int i = 0; i < members.size() && i < 18; i++) {
+        int displayCount = Math.min(members.size(), 18);
+        int[] memberSlots = displayCount <= 10
+                ? GuiStyle.computeSpacedSlots(displayCount, displayCount <= 5 ? new int[]{1} : new int[]{1, 2})
+                : null;
+        for (int i = 0; i < displayCount; i++) {
             GuildService.GuildMember m = members.get(i);
             ServerPlayer onlinePlayer = server != null ? server.getPlayerList().getPlayer(m.uuid()) : null;
             boolean online = onlinePlayer != null;
@@ -105,7 +111,10 @@ public class GuildMembersGui extends SimpleGui {
                     .setName(Component.literal("[" + m.role().label() + "] " + m.name())
                             .withStyle(m.role().color(), ChatFormatting.BOLD))
                     .addLoreLine(Component.literal(online ? "● 접속 중" : "○ 오프라인")
-                            .withStyle(online ? ChatFormatting.GREEN : ChatFormatting.DARK_GRAY));
+                            .withStyle(online ? ChatFormatting.GREEN : ChatFormatting.DARK_GRAY))
+                    .addLoreLine(Component.literal(String.format("기여 XP: %,d XP | 은행 기여: %s",
+                            m.contributedXp(), config.formatMoney(m.contributedGold())))
+                            .withStyle(ChatFormatting.AQUA));
 
             if (onlinePlayer != null) {
                 btn.setProfile(onlinePlayer.getGameProfile());
@@ -157,15 +166,11 @@ public class GuildMembersGui extends SimpleGui {
                     ProfileGui.openFor(player, m.uuid(), m.name());
                 }
             });
-            this.setSlot(9 + i, btn);
+            this.setSlot(memberSlots != null ? memberSlots[i] : (9 + i), btn);
         }
 
         // Back (slot 27)
-        this.setSlot(27, new GuiElementBuilder(Items.ARROW)
-                .setName(Component.literal("← 길드 메인으로 돌아가기").withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
-                .setCallback(() -> {
-                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                    new GuildGui(player, guilds, economy, config).open();
-                }));
+        this.setSlot(27, GuiStyle.backButton(player, "길드 메인으로 돌아가기", "길드 관리 화면으로 이동",
+                () -> new GuildGui(player, guilds, economy, config).open()));
     }
 }

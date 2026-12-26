@@ -2,7 +2,7 @@ package com.zero624.smpcore.cosmetic;
 
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
-import com.zero624.smpcore.menu.MainMenuGui;
+import com.zero624.smpcore.util.GuiStyle;
 import com.zero624.smpcore.util.SoundHelper;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
@@ -83,19 +83,13 @@ public class CosmeticGui extends SimpleGui {
     private void refreshUi() {
         if (!titleInitialized) {
             titleInitialized = true;
-            this.setTitle(Component.literal("✦ 치장 상점 (닉네임 색상·트레일) ✦")
-                    .withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD));
+            this.setTitle(GuiStyle.title("치장 상점 (닉네임 색상·트레일)", ChatFormatting.LIGHT_PURPLE));
         }
         for (int i = 0; i < 54; i++) {
             this.clearSlot(i);
         }
 
-        GuiElementBuilder filler = new GuiElementBuilder(Items.STAINED_GLASS_PANE.black())
-                .setName(Component.empty());
-        for (int i = 0; i < 9; i++) {
-            this.setSlot(i, filler);
-            this.setSlot(45 + i, filler);
-        }
+        GuiStyle.fillHeaderAndFooter(this, 6);
 
         // Category tabs (slots 1, 2, 3)
         CosmeticCategory[] cats = CosmeticCategory.values();
@@ -149,9 +143,7 @@ public class CosmeticGui extends SimpleGui {
                 .addLoreLine(Component.literal("보유 치장: " + ownedValidCount + " / " + CosmeticDef.all().size()).withStyle(ChatFormatting.GREEN)));
 
         // Close (slot 8)
-        this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
-                .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(() -> this.close()));
+        this.setSlot(8, GuiStyle.closeButton(this));
 
         // Render items in slots 9..44
         List<CosmeticDef> list = CosmeticDef.byCategory(currentCategory);
@@ -219,12 +211,7 @@ public class CosmeticGui extends SimpleGui {
 
         // Bottom controls
         // Main Menu (slot 45)
-        this.setSlot(45, new GuiElementBuilder(Items.COMPASS)
-                .setName(Component.literal("← 통합 메뉴로 돌아가기").withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
-                .setCallback(() -> {
-                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                    MainMenuGui.openFor(player);
-                }));
+        this.setSlot(45, GuiStyle.backToMainMenu(player));
 
         // Unequip current category (slot 48)
         this.setSlot(48, new GuiElementBuilder(Items.BARRIER)
@@ -310,7 +297,7 @@ public class CosmeticGui extends SimpleGui {
         if (st == CosmeticService.PurchaseStatus.SUCCESS) {
             cosmetics.equip(player, def);
             SoundHelper.play(player, SoundEvents.UI_TOAST_CHALLENGE_COMPLETE.value(), 0.8f, 1.1f);
-            player.sendSystemMessage(Component.literal("✦ [치장 상점] ")
+            player.sendSystemMessage(Component.literal("✦ [치장] ")
                     .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
                     .append(Component.literal("[" + def.tier().label() + "] " + def.displayName() + " 구매 및 장착 완료! (-"
                             + config.formatMoney(def.price()) + ")").withStyle(ChatFormatting.GREEN)));

@@ -2,7 +2,7 @@ package com.zero624.smpcore.stock;
 
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
-import com.zero624.smpcore.menu.MainMenuGui;
+import com.zero624.smpcore.util.GuiStyle;
 import com.zero624.smpcore.util.SoundHelper;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
@@ -211,12 +211,7 @@ public class StockGui extends SimpleGui {
             this.clearSlot(i);
         }
 
-        GuiElementBuilder filler = new GuiElementBuilder(Items.STAINED_GLASS_PANE.blue())
-                .setName(Component.empty());
-        for (int i = 0; i < 9; i++) {
-            this.setSlot(i, filler);
-            this.setSlot(27 + i, filler);
-        }
+        GuiStyle.fillHeaderAndFooter(this, 4);
 
         Map<String, StockService.Holding> holdings = cachedHoldings;
 
@@ -272,11 +267,7 @@ public class StockGui extends SimpleGui {
         this.setSlot(7, allInBtn);
 
         // Close button (slot 8)
-        this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
-                .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(type -> {
-                    if (isNormalClick(type)) this.close();
-                }));
+        this.setSlot(8, GuiStyle.closeButton(this));
 
         // Stock cards (slots 10..12, 14..16)
         List<StockDef> list = stocks.getCatalog();
@@ -514,22 +505,14 @@ public class StockGui extends SimpleGui {
         }
 
         // Back to Main Menu (slot 27)
-        this.setSlot(27, new GuiElementBuilder(Items.COMPASS)
-                .setName(Component.literal("◀ 통합 메뉴로 돌아가기").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
-                .addLoreLine(Component.literal("/menu 메인 허브로 이동").withStyle(ChatFormatting.GRAY))
-                .setCallback(type -> {
-                    if (!isNormalClick(type)) return;
-                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                    MainMenuGui.openFor(player);
-                }));
+        this.setSlot(27, GuiStyle.backToMainMenu(player));
 
         // Update title AFTER populating slots so forceUpdateAll sends fresh slots without 1-tick flash
         if (updateTitle || !titleInitialized) {
             titleInitialized = true;
             double activeFee = stocks.getSellFeeRate(currentMode);
-            this.setTitle(Component.literal("SMP 주식 거래소 [" + currentMode.label() + "] (수수료 "
-                    + formatPercent(activeFee * 100.0) + ")")
-                    .withStyle(ChatFormatting.DARK_BLUE, ChatFormatting.BOLD));
+            this.setTitle(GuiStyle.title("SMP 주식 거래소 [" + currentMode.label() + "] (수수료 "
+                    + formatPercent(activeFee * 100.0) + ")", ChatFormatting.DARK_BLUE));
         }
     }
 }

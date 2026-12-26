@@ -1,7 +1,7 @@
 package com.zero624.smpcore.codex;
 
 import com.zero624.smpcore.config.SmpConfig;
-import com.zero624.smpcore.menu.MainMenuGui;
+import com.zero624.smpcore.util.GuiStyle;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
 import eu.pb4.sgui.api.gui.SimpleGui;
@@ -65,12 +65,7 @@ public class CodexGui extends SimpleGui {
             this.clearSlot(i);
         }
 
-        GuiElementBuilder filler = new GuiElementBuilder(Items.STAINED_GLASS_PANE.cyan())
-                .setName(Component.empty());
-        for (int i = 0; i < 9; i++) {
-            this.setSlot(i, filler);
-            this.setSlot(45 + i, filler);
-        }
+        GuiStyle.fillHeaderAndFooter(this, 6);
 
         // Category tabs (slots 1..4)
         CodexCategory[] cats = CodexCategory.values();
@@ -93,11 +88,7 @@ public class CodexGui extends SimpleGui {
         }
 
         // Close button (slot 8)
-        this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
-                .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(type -> {
-                    if (isNormalClick(type)) this.close();
-                }));
+        this.setSlot(8, GuiStyle.closeButton(this));
 
         // Entries (slots 9..44)
         List<CodexEntryDef> list = codex.getByCategory(currentCategory);
@@ -123,14 +114,7 @@ public class CodexGui extends SimpleGui {
         }
 
         // Back to Main Menu (slot 45)
-        this.setSlot(45, new GuiElementBuilder(Items.COMPASS)
-                .setName(Component.literal("◀ 통합 메뉴로 돌아가기").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
-                .addLoreLine(Component.literal("/menu 메인 허브로 이동").withStyle(ChatFormatting.GRAY))
-                .setCallback(type -> {
-                    if (!isNormalClick(type)) return;
-                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                    MainMenuGui.openFor(player);
-                }));
+        this.setSlot(45, GuiStyle.backToMainMenu(player));
 
         // Milestone buttons (bottom bar: slots 47, 49, 51)
         Set<String> claimed = codex.getClaimedMilestones(player.getUUID());
@@ -162,8 +146,7 @@ public class CodexGui extends SimpleGui {
         if (!titleInitialized || activeCount != lastTitleActiveCount) {
             titleInitialized = true;
             lastTitleActiveCount = activeCount;
-            this.setTitle(Component.literal("서버 도감 (" + activeCount + "/" + codex.getTotalEntries() + " | " + pct + "%)")
-                    .withStyle(ChatFormatting.DARK_AQUA, ChatFormatting.BOLD));
+            this.setTitle(GuiStyle.title("서버 도감 (" + activeCount + "/" + codex.getTotalEntries() + " | " + pct + "%)", ChatFormatting.DARK_AQUA));
         }
     }
 }

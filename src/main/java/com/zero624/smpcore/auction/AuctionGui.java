@@ -5,6 +5,7 @@ import com.zero624.smpcore.economy.EconomyService;
 import com.zero624.smpcore.enchant.EnchantValueHelper;
 import com.zero624.smpcore.menu.MainMenuGui;
 import com.zero624.smpcore.util.GuiReturnRegistry;
+import com.zero624.smpcore.util.GuiStyle;
 import com.zero624.smpcore.util.SoundHelper;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
@@ -185,12 +186,7 @@ public class AuctionGui extends SimpleGui {
             this.clearSlot(i);
         }
 
-        GuiElementBuilder filler = new GuiElementBuilder(Items.STAINED_GLASS_PANE.green())
-                .setName(Component.empty());
-        for (int i = 0; i < 9; i++) {
-            this.setSlot(i, filler);
-            this.setSlot(45 + i, filler);
-        }
+        GuiStyle.fillHeaderAndFooter(this, 6);
 
         // Tabs (slots 1, 2, 3)
         boolean allSel = currentTab == Tab.ALL;
@@ -258,11 +254,7 @@ public class AuctionGui extends SimpleGui {
         }
 
         // Close button (slot 8)
-        this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
-                .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(type -> {
-                    if (isNormalClick(type)) this.close();
-                }));
+        this.setSlot(8, GuiStyle.closeButton(this));
 
         if (currentTab == Tab.SELL) {
             renderSellTab();
@@ -272,15 +264,7 @@ public class AuctionGui extends SimpleGui {
         }
 
         // Back to Main Menu (slot 45)
-        this.setSlot(45, new GuiElementBuilder(Items.COMPASS)
-                .setName(Component.literal("◀ 통합 메뉴로 돌아가기").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
-                .addLoreLine(Component.literal("/menu 메인 허브로 이동").withStyle(ChatFormatting.GRAY))
-                .setCallback(type -> {
-                    if (!isNormalClick(type)) return;
-                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                    cleanupOnClose();
-                    MainMenuGui.openFor(player);
-                }));
+        this.setSlot(45, GuiStyle.backToMainMenu(player, this::cleanupOnClose));
 
         // Update title AFTER populating slots so forceUpdateAll sends fresh slots without 1-tick flash
         if (updateTitle || !titleInitialized) {
@@ -290,8 +274,7 @@ public class AuctionGui extends SimpleGui {
                 case MY_LISTINGS -> "[내 등록 물품]";
                 case SELL -> "[물품 판매 등록]";
             };
-            this.setTitle(Component.literal("유저 거래소 " + tabTitle)
-                    .withStyle(ChatFormatting.DARK_GREEN, ChatFormatting.BOLD));
+            this.setTitle(GuiStyle.title("유저 거래소 " + tabTitle, ChatFormatting.DARK_GREEN));
         }
     }
 
@@ -544,34 +527,18 @@ public class AuctionGui extends SimpleGui {
             }));
         }
 
-        if (totalPages > 1) {
-            if (page > 0) {
-                this.setSlot(48, new GuiElementBuilder(Items.ARROW)
-                        .setName(Component.literal("◀ 이전 페이지").withStyle(ChatFormatting.YELLOW))
-                        .setCallback(type -> {
-                            if (!isNormalClick(type)) return;
-                            page--;
-                            confirmBuyListingId = -1L;
-                            confirmBuyArmedAtMs = 0L;
-                            SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                            refreshUi(false);
-                        }));
-            }
-            this.setSlot(49, new GuiElementBuilder(Items.BOOK)
-                    .setName(Component.literal("페이지 " + (page + 1) + " / " + totalPages)
-                            .withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD)));
-            if (page < totalPages - 1) {
-                this.setSlot(50, new GuiElementBuilder(Items.ARROW)
-                        .setName(Component.literal("다음 페이지 ▶").withStyle(ChatFormatting.YELLOW))
-                        .setCallback(type -> {
-                            if (!isNormalClick(type)) return;
-                            page++;
-                            confirmBuyListingId = -1L;
-                            confirmBuyArmedAtMs = 0L;
-                            SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                            refreshUi(false);
-                        }));
-            }
-        }
+        GuiStyle.renderPagination(this, player, page, totalPages,
+                () -> {
+                    page--;
+                    confirmBuyListingId = -1L;
+                    confirmBuyArmedAtMs = 0L;
+                    refreshUi(false);
+                },
+                () -> {
+                    page++;
+                    confirmBuyListingId = -1L;
+                    confirmBuyArmedAtMs = 0L;
+                    refreshUi(false);
+                });
     }
 }

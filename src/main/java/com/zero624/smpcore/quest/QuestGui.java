@@ -3,7 +3,7 @@ package com.zero624.smpcore.quest;
 import com.zero624.smpcore.SmpCoreMod;
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
-import com.zero624.smpcore.menu.MainMenuGui;
+import com.zero624.smpcore.util.GuiStyle;
 import com.zero624.smpcore.util.SoundHelper;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
@@ -81,20 +81,14 @@ public class QuestGui extends SimpleGui {
     private void refreshUi() {
         if (!titleInitialized) {
             titleInitialized = true;
-            this.setTitle(Component.literal("★ 개인 퀘스트 보드 (순환 / 일일) ★")
-                    .withStyle(ChatFormatting.DARK_AQUA, ChatFormatting.BOLD));
+            this.setTitle(GuiStyle.title("개인 퀘스트 보드 (순환 / 일일)", ChatFormatting.DARK_AQUA));
         }
 
         for (int i = 0; i < 45; i++) {
             this.clearSlot(i);
         }
 
-        GuiElementBuilder filler = new GuiElementBuilder(Items.STAINED_GLASS_PANE.black())
-                .setName(Component.empty());
-        for (int i = 0; i < 9; i++) {
-            this.setSlot(i, filler);
-            this.setSlot(36 + i, filler);
-        }
+        GuiStyle.fillHeaderAndFooter(this, 5);
 
         double buffMult = (SmpCoreMod.getServerGoals() != null)
                 ? SmpCoreMod.getServerGoals().getQuestRewardMultiplier()
@@ -116,9 +110,7 @@ public class QuestGui extends SimpleGui {
         this.setSlot(4, info);
 
         // Close (slot 8)
-        this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
-                .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(() -> this.close()));
+        this.setSlot(8, GuiStyle.closeButton(this));
 
         long now = Instant.now().getEpochSecond();
 
@@ -172,12 +164,7 @@ public class QuestGui extends SimpleGui {
         this.setSlot(31, bonusCard);
 
         // Return to Main Menu (slot 36)
-        this.setSlot(36, new GuiElementBuilder(Items.COMPASS)
-                .setName(Component.literal("← 통합 메뉴로 돌아가기").withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
-                .setCallback(() -> {
-                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                    MainMenuGui.openFor(player);
-                }));
+        this.setSlot(36, GuiStyle.backToMainMenu(player));
     }
 
     private void renderQuestSlot(int guiSlot, QuestService.PlayerQuestSlot slot, double buffMult) {

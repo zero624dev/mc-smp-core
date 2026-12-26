@@ -55,7 +55,7 @@ public final class EnchantSecurityHelper {
                 .withStyle(style -> style.withColor(ChatFormatting.LIGHT_PURPLE).withBold(true).withItalic(false)));
         book.set(DataComponents.LORE, new ItemLore(List.of(
                 Component.literal("레벨 없는 특수 인챈트 강화 재료").withStyle(style -> style.withColor(ChatFormatting.GRAY).withItalic(false)),
-                Component.literal("/enhance 강화소에서 1권 소모하여 레벨 +1 강화 (성공률 100%)")
+                Component.literal("/enhance 강화소에서 1권 소모하여 레벨 +1 강화 (일반 100% / 초월 50%)")
                         .withStyle(style -> style.withColor(ChatFormatting.YELLOW).withItalic(false))
         )));
         book.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true);
@@ -96,7 +96,7 @@ public final class EnchantSecurityHelper {
         return !data.copyTag().getStringOr(SPECIAL_BOOK_TAG, "").isEmpty();
     }
 
-    private static boolean isSpecialBook(ItemStack stack, String enchantKey) {
+    public static boolean isSpecialBook(ItemStack stack, String enchantKey) {
         if (stack.isEmpty() || !stack.is(Items.BOOK)) return false;
         CustomData data = stack.get(DataComponents.CUSTOM_DATA);
         if (data == null) return false;

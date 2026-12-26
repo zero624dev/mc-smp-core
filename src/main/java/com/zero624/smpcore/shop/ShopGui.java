@@ -3,8 +3,8 @@ package com.zero624.smpcore.shop;
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
 import com.zero624.smpcore.item.SpecialItems;
-import com.zero624.smpcore.menu.MainMenuGui;
 import com.zero624.smpcore.util.GuiReturnRegistry;
+import com.zero624.smpcore.util.GuiStyle;
 import com.zero624.smpcore.util.SoundHelper;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
@@ -186,6 +186,11 @@ public class ShopGui extends SimpleGui {
                         .withStyle(ChatFormatting.YELLOW));
             }
         }
+        double guildBonus = shop.getGuildShopBonusRate(player);
+        if (guildBonus > 0.0) {
+            info.addLoreLine(Component.literal(String.format("✦ 길드 상단 교역: 판매 총액 +%.0f%% 적용 중", guildBonus * 100.0))
+                    .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD));
+        }
         this.setSlot(7, info);
     }
 
@@ -313,8 +318,7 @@ public class ShopGui extends SimpleGui {
         }
 
         // Top bar background (slots 0..8)
-        GuiElementBuilder filler = new GuiElementBuilder(Items.STAINED_GLASS_PANE.gray())
-                .setName(Component.empty());
+        GuiElementBuilder filler = GuiStyle.borderPane();
         for (int i = 0; i < 9; i++) {
             this.setSlot(i, filler);
         }
@@ -366,11 +370,7 @@ public class ShopGui extends SimpleGui {
         updateBalanceAndTimerSlot();
 
         // Close button (slot 8)
-        this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
-                .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(type -> {
-                    if (isNormalClick(type)) this.close();
-                }));
+        this.setSlot(8, GuiStyle.closeButton(this));
 
         switch (currentTab) {
             case SPECIAL -> renderSpecialItemsTab(filler);
@@ -394,15 +394,7 @@ public class ShopGui extends SimpleGui {
         }
 
         // Back to Main Menu (slot 45, consistent across all tabs)
-        this.setSlot(45, new GuiElementBuilder(Items.COMPASS)
-                .setName(Component.literal("◀ 통합 메뉴로 돌아가기").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
-                .addLoreLine(Component.literal("/menu 메인 허브로 이동").withStyle(ChatFormatting.GRAY))
-                .setCallback(type -> {
-                    if (!isNormalClick(type)) return;
-                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                    cleanupOnClose();
-                    MainMenuGui.openFor(player);
-                }));
+        this.setSlot(45, GuiStyle.backToMainMenu(player, this::cleanupOnClose));
 
         // Building Blocks Buy Tab (slot 46, consistent across all tabs)
         boolean blocksSelected = currentTab == TabMode.BUILDING_BLOCKS;
@@ -425,18 +417,20 @@ public class ShopGui extends SimpleGui {
         if (updateTitle || !titleInitialized) {
             titleInitialized = true;
             String titleStr = switch (currentTab) {
-                case SPECIAL -> "변동 시세 상점 - [특수 아이템 / 수표]";
-                case BUILDING_BLOCKS -> "변동 시세 상점 - [건축 블록 구매]";
-                case SELL_BOX -> "변동 시세 상점 - [아이템 넣어 판매]";
-                case CATEGORY -> "변동 시세 상점 - " + currentCategory.displayName();
+                case SPECIAL -> "변동 시세 상점 [특수 아이템 / 수표]";
+                case BUILDING_BLOCKS -> "변동 시세 상점 [건축 블록 구매]";
+                case SELL_BOX -> "변동 시세 상점 [아이템 넣어 판매]";
+                case CATEGORY -> "변동 시세 상점 [" + currentCategory.displayName() + "]";
             };
-            this.setTitle(Component.literal(titleStr).withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.BOLD));
+            this.setTitle(GuiStyle.title(titleStr, ChatFormatting.DARK_GRAY));
         }
     }
 
     private void renderCategoryGrid(GuiElementBuilder filler) {
         // Item grid (slots 9..44)
         List<ShopItemDef> items = shop.getItemsByCategory(currentCategory);
+        double guildBonus = shop.getGuildShopBonusRate(player);
+        String guildSuffix = guildBonus > 0.0 ? String.format(" (길드 +%.0f%% 정산)", guildBonus * 100.0) : "";
         for (int i = 0; i < items.size() && i < 36; i++) {
             ShopItemDef def = items.get(i);
             MarketPriceState state = shop.getState(def);
@@ -454,7 +448,7 @@ public class ShopGui extends SimpleGui {
                         .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
             }
 
-            el.addLoreLine(Component.literal("판매가: " + config.formatMoney(unitPrice))
+            el.addLoreLine(Component.literal("판매가: " + config.formatMoney(unitPrice) + guildSuffix)
                     .withStyle(ChatFormatting.YELLOW));
 
             if (pct > 0.1) {
@@ -631,19 +625,25 @@ public class ShopGui extends SimpleGui {
     }
 
     private void updateSellBoxSummaryButtons() {
-        long estimated = shop.estimateContainerValue(sellBox);
+        long estimated = shop.estimateContainerValue(sellBox, player);
         this.setSlot(48, new GuiElementBuilder(Items.PAPER)
                 .setName(Component.literal("예상 판매 금액: " + config.formatMoney(estimated))
                         .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal("위 빈 칸에 판매할 아이템을 자유롭게 넣어주세요.").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("상점 품목이 아닌 아이템은 팔리지 않고 안전하게 반환됩니다.").withStyle(ChatFormatting.DARK_GRAY)));
 
-        this.setSlot(50, new GuiElementBuilder(Items.WOOL.lime())
+        double guildBonus = shop.getGuildShopBonusRate(player);
+        GuiElementBuilder sellBtn = new GuiElementBuilder(Items.WOOL.lime())
                 .glow()
                 .setName(Component.literal("✔ 넣은 아이템 판매하기 (+" + config.formatMoney(estimated) + ")")
                         .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
                 .addLoreLine(Component.literal(String.format("특산물(%.1f배) 및 특상품/황금 작물 배율이 자동 적용됩니다.", config.specialtyMultiplier))
-                        .withStyle(ChatFormatting.GOLD))
+                        .withStyle(ChatFormatting.GOLD));
+        if (guildBonus > 0.0) {
+            sellBtn.addLoreLine(Component.literal(String.format("✦ 길드 상단 교역 (+%.0f%%) 자동 반영됨", guildBonus * 100.0))
+                    .withStyle(ChatFormatting.AQUA));
+        }
+        this.setSlot(50, sellBtn
                 .setCallback(type -> {
                     if (!isNormalClick(type)) return;
                     DynamicShopService.SellResult res;

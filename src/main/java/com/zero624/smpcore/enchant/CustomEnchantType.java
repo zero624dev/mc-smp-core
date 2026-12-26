@@ -12,8 +12,8 @@ public enum CustomEnchantType {
             "3x3 채광",
             "곡괭이/삽으로 3x3 범위를 한 번에 채굴 (웅크리면 해제)",
             Items.DIAMOND_PICKAXE,
-            2500L,
-            0.55,
+            3000L,
+            0.30,
             ChatFormatting.LIGHT_PURPLE
     ),
     AUTO_SMELT(
@@ -42,6 +42,15 @@ public enum CustomEnchantType {
             1500L,
             0.70,
             ChatFormatting.AQUA
+    ),
+    AETHER_BOOST(
+            "aether_boost",
+            "에테르 부스트",
+            "겉날개 활공 중 Shift를 누르고 있으면 경험치를 소모해 지속 추진 (쿨타임·추가 내구도 소모 없음)",
+            Items.ELYTRA,
+            4000L,
+            0.05,
+            ChatFormatting.AQUA
     );
 
     private final String key;
@@ -69,6 +78,7 @@ public enum CustomEnchantType {
     public long cost() { return cost; }
     public double successRate() { return successRate; }
     public ChatFormatting color() { return color; }
+    public boolean isLegendary() { return successRate <= 0.10; }
 
     public boolean canApplyTo(ItemStack stack) {
         if (stack.isEmpty()) return false;
@@ -77,6 +87,7 @@ public enum CustomEnchantType {
             case AUTO_SMELT -> stack.is(ItemTags.PICKAXES);
             case AUTO_REPLANT -> stack.is(ItemTags.HOES);
             case ANGLER_FORTUNE -> stack.is(Items.FISHING_ROD);
+            case AETHER_BOOST -> stack.is(Items.ELYTRA);
         };
     }
 
@@ -86,6 +97,7 @@ public enum CustomEnchantType {
             case AUTO_SMELT -> "곡괭이";
             case AUTO_REPLANT -> "괭이";
             case ANGLER_FORTUNE -> "낚싯대";
+            case AETHER_BOOST -> "겉날개";
         };
     }
 }

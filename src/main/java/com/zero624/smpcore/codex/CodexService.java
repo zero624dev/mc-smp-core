@@ -233,10 +233,13 @@ public class CodexService {
         }
 
         player.giveExperiencePoints(def.rewardXp());
+        if (SmpCoreMod.getGuilds() != null) {
+            SmpCoreMod.getGuilds().onCodexUnlocked(player);
+        }
         SoundHelper.play(player, SoundEvents.PLAYER_LEVELUP, 0.7f, 1.3f);
 
         int pct = getCompletionPercent(player.getUUID());
-        player.sendSystemMessage(Component.literal("[도감 등록!] ")
+        player.sendSystemMessage(Component.literal("✦ [도감 등록!] ")
                 .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
                 .append(Component.literal(def.displayName() + " ").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
                 .append(Component.literal("최초 등록! +" + config.formatMoney(def.rewardGold()) + " / +" + def.rewardXp() + "XP ")
@@ -253,7 +256,7 @@ public class CodexService {
                                 .withBold(true)
                                 .withClickEvent(new ClickEvent.RunCommand("/codex"))
                                 .withHoverEvent(new HoverEvent.ShowText(Component.literal("클릭하여 도감을 열고 보상을 수령합니다"))));
-                player.sendSystemMessage(Component.literal("★ [도감 마일스톤 도달!] ")
+                player.sendSystemMessage(Component.literal("✦ [도감 마일스톤 도달!] ")
                         .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
                         .append(Component.literal(m.percent() + "% 달성 보상(" + config.formatMoney(m.rewardGold()) + ")을 수령할 수 있습니다! ")
                                 .withStyle(ChatFormatting.YELLOW))
@@ -332,7 +335,7 @@ public class CodexService {
         if (!inserted) return false;
 
         SoundHelper.play(player, SoundEvents.PLAYER_LEVELUP, 1.0f, 1.0f);
-        player.sendSystemMessage(Component.literal("[도감 마일스톤 달성!] ")
+        player.sendSystemMessage(Component.literal("✦ [도감 마일스톤 달성!] ")
                 .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
                 .append(Component.literal(milestone.percent() + "% 보상 수령 (" + milestone.label() + "): +"
                         + config.formatMoney(milestone.rewardGold()))

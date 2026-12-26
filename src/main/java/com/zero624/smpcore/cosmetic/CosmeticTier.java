@@ -4,13 +4,13 @@ import net.minecraft.ChatFormatting;
 
 /**
  * Reuses the server's 5-tier hierarchy (일반 / 희귀 / 영웅 / 전설 / 특수)
- * for high-end Gold sink cosmetics (500,000G ~ 5,000,000G).
+ * for Gold sink cosmetics (100,000G ~ 5,000,000G).
  */
 public enum CosmeticTier {
-    COMMON("일반", ChatFormatting.WHITE, 500_000L),
-    RARE("희귀", ChatFormatting.AQUA, 1_000_000L),
-    EPIC("영웅", ChatFormatting.LIGHT_PURPLE, 2_000_000L),
-    LEGENDARY("전설", ChatFormatting.GOLD, 3_500_000L),
+    COMMON("일반", ChatFormatting.WHITE, 100_000L),
+    RARE("희귀", ChatFormatting.AQUA, 300_000L),
+    EPIC("영웅", ChatFormatting.LIGHT_PURPLE, 800_000L),
+    LEGENDARY("전설", ChatFormatting.GOLD, 2_000_000L),
     SPECIAL("특수", ChatFormatting.RED, 5_000_000L);
 
     private final String label;

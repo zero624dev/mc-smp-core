@@ -12,6 +12,7 @@ import com.zero624.smpcore.goal.ServerGoalService;
 import com.zero624.smpcore.guild.GuildService;
 import com.zero624.smpcore.quest.QuestService;
 import com.zero624.smpcore.stock.StockService;
+import com.zero624.smpcore.util.GuiStyle;
 import com.zero624.smpcore.util.SoundHelper;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
@@ -191,11 +192,7 @@ public class ProfileGui extends SimpleGui {
         this.setSlot(4, header);
 
         // Slot 8: Close
-        this.setSlot(8, new GuiElementBuilder(Items.BARRIER)
-                .setName(Component.literal("닫기").withStyle(ChatFormatting.RED))
-                .setCallback(type -> {
-                    if (isNormalClick(type)) this.close();
-                }));
+        this.setSlot(8, GuiStyle.closeButton(this));
 
         // Slot 10: Economy & Net Worth Rank
         GuiElementBuilder ecoCard = new GuiElementBuilder(Items.GOLD_BLOCK)
@@ -213,13 +210,16 @@ public class ProfileGui extends SimpleGui {
                 .setName(Component.literal("소속 길드").withStyle(ChatFormatting.DARK_AQUA, ChatFormatting.BOLD));
         if (guild != null && member != null) {
             guildCard.glow();
-            guildCard.addLoreLine(Component.literal("길드명: [" + guild.tag + "] " + guild.name)
+            guildCard.addLoreLine(Component.literal("길드명: [" + guild.tag + "] " + guild.name + " (Lv." + guild.level + ")")
                     .withStyle(guild.tagColor.formatting(), ChatFormatting.BOLD));
             guildCard.addLoreLine(Component.literal("직급: " + member.role().label()).withStyle(member.role().color()));
-            guildCard.addLoreLine(Component.literal("인원: " + guilds.getMemberCount(guild.id) + " / " + config.guildMaxMembers + "명")
+            guildCard.addLoreLine(Component.literal("인원: " + guilds.getMemberCount(guild.id) + " / " + guilds.getMaxMembers(guild) + "명")
                     .withStyle(ChatFormatting.AQUA));
             guildCard.addLoreLine(Component.literal("길드 은행: " + config.formatMoney(guild.bankBalance))
                     .withStyle(ChatFormatting.GREEN));
+            guildCard.addLoreLine(Component.literal(String.format("기여도: %,d XP · %s",
+                    member.contributedXp(), config.formatMoney(member.contributedGold())))
+                    .withStyle(ChatFormatting.YELLOW));
         } else {
             guildCard.addLoreLine(Component.literal("현재 소속된 길드가 없습니다.").withStyle(ChatFormatting.GRAY));
         }
@@ -302,16 +302,8 @@ public class ProfileGui extends SimpleGui {
         }
 
         // Slot 27: Back to Main Menu
-        this.setSlot(27, new GuiElementBuilder(Items.COMPASS)
-                .setName(Component.literal("◀ 통합 메뉴로 돌아가기").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
-                .addLoreLine(Component.literal("/menu 메인 허브로 이동").withStyle(ChatFormatting.GRAY))
-                .setCallback(type -> {
-                    if (!isNormalClick(type)) return;
-                    SoundHelper.play(player, SoundEvents.UI_BUTTON_CLICK.value(), 0.5f, 1.0f);
-                    MainMenuGui.openFor(player);
-                }));
+        this.setSlot(27, GuiStyle.backToMainMenu(player));
 
-        this.setTitle(Component.literal("★ " + targetName + "님의 프로필 ★")
-                .withStyle(ChatFormatting.DARK_AQUA, ChatFormatting.BOLD));
+        this.setTitle(GuiStyle.title(targetName + "님의 프로필", ChatFormatting.DARK_AQUA));
     }
 }

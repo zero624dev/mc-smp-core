@@ -3,6 +3,7 @@ package com.zero624.smpcore.trade;
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.economy.EconomyService;
 import com.zero624.smpcore.util.GuiReturnRegistry;
+import com.zero624.smpcore.util.GuiStyle;
 import eu.pb4.sgui.api.ClickType;
 import eu.pb4.sgui.api.elements.GuiElementBuilder;
 import eu.pb4.sgui.api.gui.SimpleGui;
@@ -401,8 +402,7 @@ public class TradeGui extends SimpleGui {
 
         if (!titleInitialized) {
             titleInitialized = true;
-            this.setTitle(Component.literal("1:1 직거래 - 상대: " + other.getName().getString())
-                    .withStyle(ChatFormatting.DARK_AQUA, ChatFormatting.BOLD));
+            this.setTitle(GuiStyle.title("1:1 직거래 — " + other.getName().getString(), ChatFormatting.DARK_AQUA));
         }
     }
 }

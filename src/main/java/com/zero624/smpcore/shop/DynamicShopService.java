@@ -4,6 +4,7 @@ import com.zero624.smpcore.SmpCoreMod;
 import com.zero624.smpcore.config.SmpConfig;
 import com.zero624.smpcore.db.DatabaseManager;
 import com.zero624.smpcore.economy.EconomyService;
+import com.zero624.smpcore.util.NotificationPrefService;
 import com.zero624.smpcore.farming.CropGrade;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -539,12 +540,16 @@ public class DynamicShopService {
                     specNames.append(def.displayName()).append("(").append(config.formatMoney(price)).append(")");
                 }
             }
-            Component msg = Component.literal("[시세 상점] ")
+            Component msg = Component.literal("★ [시세 상점] ")
                     .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
                     .append(Component.literal("시세가 갱신되었습니다! ").withStyle(ChatFormatting.YELLOW))
                     .append(Component.literal(String.format("★ 특산물(%.1f배): ", config.specialtyMultiplier)).withStyle(ChatFormatting.AQUA))
                     .append(Component.literal(specNames.toString()).withStyle(ChatFormatting.WHITE));
-            server.getPlayerList().broadcastSystemMessage(msg, false);
+            for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+                if (!NotificationPrefService.isMuted(sp.getUUID(), NotificationPrefService.MARKET_REFRESH)) {
+                    sp.sendSystemMessage(msg);
+                }
+            }
         }
     }
 
@@ -575,6 +580,33 @@ public class DynamicShopService {
         return Math.max(1L, Math.round(base * buffMult));
     }
 
+    public double getGuildShopBonusRate(ServerPlayer player) {
+        if (player == null || SmpCoreMod.getGuilds() == null) {
+            return 0.0;
+        }
+        return Math.max(0.0, SmpCoreMod.getGuilds().getShopBonusRate(player.getUUID()));
+    }
+
+    public long applyGuildShopBonusExact(long baseTotal, ServerPlayer player) {
+        if (baseTotal <= 0L) return baseTotal;
+        double guildBonus = getGuildShopBonusRate(player);
+        if (guildBonus <= 0.0) return baseTotal;
+        long extra = Math.round(baseTotal * guildBonus);
+        return Math.addExact(baseTotal, extra);
+    }
+
+    public long applyGuildShopBonusClamped(long baseTotal, ServerPlayer player) {
+        try {
+            return applyGuildShopBonusExact(baseTotal, player);
+        } catch (ArithmeticException e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    public long getEffectivePrice(ShopItemDef def, ServerPlayer player) {
+        return Math.max(1L, applyGuildShopBonusClamped(getEffectivePrice(def), player));
+    }
+
     public int countInInventory(ServerPlayer player, Item item) {
         Inventory inv = player.getInventory();
         int total = 0;
@@ -596,7 +628,7 @@ public class DynamicShopService {
         int remaining = maxToSell;
         int toRemoveTotal = 0;
         long unitPrice = getEffectivePrice(def);
-        long earned = 0L;
+        long baseEarned = 0L;
         List<int[]> plan = new ArrayList<>(); // [slotIndex, takeCount]
 
         for (int i = 0; i < inv.getContainerSize() && remaining > 0; i++) {
@@ -606,7 +638,7 @@ public class DynamicShopService {
                 CropGrade grade = CropGrade.fromStack(stack);
                 long stackUnit = Math.max(1L, Math.round(unitPrice * grade.priceMultiplier()));
                 try {
-                    earned = Math.addExact(earned, Math.multiplyExact(stackUnit, take));
+                    baseEarned = Math.addExact(baseEarned, Math.multiplyExact(stackUnit, take));
                 } catch (ArithmeticException e) {
                     player.sendSystemMessage(Component.literal("[상점] 계좌 잔액 한도 초과로 판매할 수 없습니다.")
                             .withStyle(ChatFormatting.RED));
@@ -619,6 +651,15 @@ public class DynamicShopService {
         }
 
         if (toRemoveTotal <= 0) {
+            return new SellResult(0, 0L);
+        }
+
+        long earned;
+        try {
+            earned = applyGuildShopBonusExact(baseEarned, player);
+        } catch (ArithmeticException e) {
+            player.sendSystemMessage(Component.literal("[상점] 계좌 잔액 한도 초과로 판매할 수 없습니다.")
+                    .withStyle(ChatFormatting.RED));
             return new SellResult(0, 0L);
         }
 
@@ -656,6 +697,7 @@ public class DynamicShopService {
                     goldEarned,
                     com.zero624.smpcore.guild.GuildService.BonusSource.SHOP
             );
+            SmpCoreMod.getGuilds().onShopSoldForGuild(player, goldEarned);
         }
     }
 
@@ -687,7 +729,7 @@ public class DynamicShopService {
                 totalItems += count;
             }
         }
-        return new SellResult(totalItems, totalEarned);
+        return new SellResult(totalItems, applyGuildShopBonusClamped(totalEarned, player));
     }
 
     public SellResult sellAllFromInventory(ServerPlayer player) {
@@ -700,7 +742,7 @@ public class DynamicShopService {
         int endSlot = includeHotbar ? inv.getContainerSize() : Math.min(Inventory.INVENTORY_SIZE, inv.getContainerSize());
         Map<ShopItemDef, Integer> soldMap = new LinkedHashMap<>();
         List<Integer> slotsToClear = new ArrayList<>();
-        long totalEarned = 0L;
+        long baseEarned = 0L;
 
         for (int i = startSlot; i < endSlot; i++) {
             ItemStack stack = inv.getItem(i);
@@ -713,7 +755,7 @@ public class DynamicShopService {
                 CropGrade grade = CropGrade.fromStack(stack);
                 long stackUnit = Math.max(1L, Math.round(getEffectivePrice(def) * grade.priceMultiplier()));
                 try {
-                    totalEarned = Math.addExact(totalEarned, Math.multiplyExact(stackUnit, count));
+                    baseEarned = Math.addExact(baseEarned, Math.multiplyExact(stackUnit, count));
                 } catch (ArithmeticException e) {
                     player.sendSystemMessage(Component.literal("[상점] 계좌 잔액 한도 초과로 일괄 판매할 수 없습니다.")
                             .withStyle(ChatFormatting.RED));
@@ -725,6 +767,15 @@ public class DynamicShopService {
         }
 
         if (soldMap.isEmpty()) {
+            return new SellResult(0, 0L);
+        }
+
+        long totalEarned;
+        try {
+            totalEarned = applyGuildShopBonusExact(baseEarned, player);
+        } catch (ArithmeticException e) {
+            player.sendSystemMessage(Component.literal("[상점] 계좌 잔액 한도 초과로 일괄 판매할 수 없습니다.")
+                    .withStyle(ChatFormatting.RED));
             return new SellResult(0, 0L);
         }
 
@@ -752,6 +803,10 @@ public class DynamicShopService {
     }
 
     public long estimateContainerValue(net.minecraft.world.Container container) {
+        return estimateContainerValue(container, null);
+    }
+
+    public long estimateContainerValue(net.minecraft.world.Container container, ServerPlayer player) {
         long total = 0L;
         for (int i = 0; i < container.getContainerSize(); i++) {
             ItemStack stack = container.getItem(i);
@@ -767,13 +822,13 @@ public class DynamicShopService {
                 }
             }
         }
-        return total;
+        return applyGuildShopBonusClamped(total, player);
     }
 
     public SellResult sellFromContainer(ServerPlayer player, net.minecraft.world.Container container) {
         Map<ShopItemDef, Integer> soldMap = new LinkedHashMap<>();
         List<Integer> slotsToClear = new ArrayList<>();
-        long totalEarned = 0L;
+        long baseEarned = 0L;
 
         for (int i = 0; i < container.getContainerSize(); i++) {
             ItemStack stack = container.getItem(i);
@@ -784,7 +839,7 @@ public class DynamicShopService {
                 CropGrade grade = CropGrade.fromStack(stack);
                 long unit = Math.max(1L, Math.round(getEffectivePrice(def) * grade.priceMultiplier()));
                 try {
-                    totalEarned = Math.addExact(totalEarned, Math.multiplyExact(unit, count));
+                    baseEarned = Math.addExact(baseEarned, Math.multiplyExact(unit, count));
                 } catch (ArithmeticException e) {
                     player.sendSystemMessage(Component.literal("[상점] 계좌 잔액 한도 초과로 판매할 수 없습니다.")
                             .withStyle(ChatFormatting.RED));
@@ -796,6 +851,15 @@ public class DynamicShopService {
         }
 
         if (soldMap.isEmpty()) {
+            return new SellResult(0, 0L);
+        }
+
+        long totalEarned;
+        try {
+            totalEarned = applyGuildShopBonusExact(baseEarned, player);
+        } catch (ArithmeticException e) {
+            player.sendSystemMessage(Component.literal("[상점] 계좌 잔액 한도 초과로 판매할 수 없습니다.")
+                    .withStyle(ChatFormatting.RED));
             return new SellResult(0, 0L);
         }
 

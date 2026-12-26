@@ -79,8 +79,8 @@ public final class EnchantValueHelper {
                     if (cost > 0L && rate > 0.0) {
                         expectedGold += Math.round(cost / rate);
                     }
-                    if (def.requiredBookKey() != null) {
-                        specialBooks++;
+                    if (def.requiredBookKey() != null && rate > 0.0) {
+                        specialBooks += Math.max(1, (int) Math.round(1.0 / rate));
                     }
                 }
             }

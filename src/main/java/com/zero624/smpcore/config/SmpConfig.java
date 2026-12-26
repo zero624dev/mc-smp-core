@@ -39,12 +39,26 @@ public class SmpConfig {
     public double xpMendDurabilityPerXp = 1.5; // Vanilla orb mending is 2.0
     public int xpMendCooldownMs = 500;
 
+    // Aether Boost (Elytra Shift XP Thruster) settings
+    public boolean aetherBoostEnabled = true;
+    public int aetherBoostPulseTicks = 2;        // Physics + XP pulse cadence while Shift is held (2 ticks = 0.1s)
+    public int aetherBoostXpPerPulse = 1;        // Raw XP points spent per pulse (1 XP / 2 ticks = 10 XP/sec)
+    public double aetherBoostTargetSpeed = 1.35; // Blocks/tick soft cruise speed cap (firework rocket ~1.6-1.7)
+    public double aetherBoostAccelFactor = 0.28; // Smooth velocity blend per pulse toward look direction
+
     // Auction House settings
     public double auctionFeeRate = 0.03; // 3% sale fee
     public double auctionListingFeeRate = 0.02; // 2% listing fee
     public long auctionListingFeeMin = 10L;
     public int auctionMaxListingsPerPlayer = 10;
     public int auctionExpiryHours = 168; // 7 days (0 = never expires)
+
+    // Buy Order (/order) settings
+    public int orderMaxActivePerPlayer = 8;
+    public int orderMaxQuantity = 2304;        // Max 36 stacks per buy order
+    public double orderCreationFeeRate = 0.02; // 2% buyer creation fee (0% seller fee)
+    public long orderCreationFeeMin = 10L;
+    public int orderExpiryHours = 168;         // 7 days (0 = never expires)
 
     // Gameplay tweaks
     public double spawnDeathHungerKeepRadius = 32.0;
@@ -81,7 +95,7 @@ public class SmpConfig {
     public double stockNormalSellFeeRate = 0.03;      // 3% sell fee for NORMAL stocks
     public double stockDerivativeSellFeeRate = 0.04;  // 4% sell fee for _INV1, _LEV2, _INV2
     public double stockDailyDividendRate = 0.01;      // 1% daily dividend on net-long NORMAL holdings
-    public long stockDailyDividendCap = 0L;           // 0 = unlimited per account
+    public long stockDailyDividendCap = 10_000L;      // Daily dividend cap per account (0 = unlimited)
     public int stockNewsIntervalCycles = 3;           // 1 news catalyst every N cycles (3 = 15m)
     public long stockQuestMinTradeValue = 1000L;      // min trade gold to count toward stock quests
     public long stockMaxSharesPerSymbol = 100_000L;
@@ -100,10 +114,13 @@ public class SmpConfig {
     public long questDailyRerollCost = 1500L;
     public long questDailyAllClearBonus = 5000L;
 
-    // Guild settings
+    // Guild settings (v2.0)
     public long guildCreationCost = 10_000L;
-    public int guildMaxMembers = 12;
+    public int guildMaxMembers = 8; // legacy fallback; v2.0 uses per-guild upgradeable member cap (base 3 -> max 8)
     public boolean guildShareEnabled = true;
+    public double guildTreasuryMatchRate = 0.05;       // +5% automatic Guild Bank deposit on shop/quest/challenge earnings
+    public int guildBuffDurationSeconds = 600;         // 10 minutes
+    public int guildBuffCooldownSeconds = 1800;        // 30 minutes guild-wide cooldown
     public double guildShareQuestPerMember = 0.05;     // +5% per online guildmate
     public double guildShareQuestMaxTotal = 0.25;      // capped at 25% total across guild
     public double guildShareChallengePerMember = 0.05; // +5% per online guildmate
